@@ -24,6 +24,11 @@
   outline: none;
 }
 
+.terminal-keyboard-open .terminal-dialog {
+  max-height: 100%;
+  overflow-y: auto;
+}
+
 .terminal-heading {
   display: flex;
   align-items: center;
