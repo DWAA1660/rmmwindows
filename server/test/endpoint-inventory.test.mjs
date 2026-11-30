@@ -15,7 +15,9 @@ async function fixture(t) {
   async function request(path, { method = 'GET', body, token } = {}) {
     const response = await fetch(base + '/api' + path, {
       method, signal: AbortSignal.timeout(10000),
-      headers: { Origin: base, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: `Bearer ${token}` } : cookie ? { Cookie: cookie, 'X-CSRF-Token': csrf } : {}) },
+      // These checks exercise inventory validation over HTTP. Use a fresh socket for
+      // each request so a pooled connection closing under CI load cannot fail the fixture.
+      headers: { Connection: 'close', Origin: base, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: `Bearer ${token}` } : cookie ? { Cookie: cookie, 'X-CSRF-Token': csrf } : {}) },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {})
     });
     const data = await response.json();
