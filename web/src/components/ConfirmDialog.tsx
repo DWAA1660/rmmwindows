@@ -21,6 +21,10 @@ export function ConfirmDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const panelRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  const busyRef = useRef(busy);
+  onCloseRef.current = onClose;
+  busyRef.current = busy;
 
   useEffect(() => {
     setError('');
@@ -28,10 +32,10 @@ export function ConfirmDialog({
     if (!dialog) return;
     const prev = document.activeElement as HTMLElement | null;
     const focusTimer = window.setTimeout(() => {
-      panelRef.current?.querySelector<HTMLElement>('.confirm-actions button.primary, .confirm-actions button.danger, .confirm-actions button')?.focus();
+      panelRef.current?.querySelector<HTMLElement>('.confirm-actions button.primary, .confirm-actions button.danger, .confirm-actions button')?.focus({ preventScroll: true });
     }, 0);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) onClose();
+      if (e.key === 'Escape' && !busyRef.current) onCloseRef.current();
     };
     document.addEventListener('keydown', onKey);
     return () => {

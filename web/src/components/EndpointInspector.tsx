@@ -71,6 +71,10 @@ export function EndpointInspector({
   const [renameBusy, setRenameBusy] = useState(false);
   const [publishedVersion, setPublishedVersion] = useState<string | undefined>();
   const drawerRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  const renamingRef = useRef(renaming);
+  onCloseRef.current = onClose;
+  renamingRef.current = renaming;
 
   useEffect(() => {
     setDraftName(endpoint.displayName || endpoint.hostname);
@@ -85,16 +89,16 @@ export function EndpointInspector({
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
-    drawerRef.current?.focus();
+    drawerRef.current?.focus({ preventScroll: true });
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !renaming) onClose();
+      if (e.key === 'Escape' && !renamingRef.current) onCloseRef.current();
     };
     document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('keydown', onKey);
       previous?.focus?.();
     };
-  }, [onClose, renaming]);
+  }, []);
 
   const canAct = user.role !== 'viewer';
   const softwareList = endpoint.inventory?.software || [];

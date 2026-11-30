@@ -62,7 +62,7 @@ export function JoinRequests({ requests, request, canDecide, onChanged, onConfir
           <p>Computers that ran the install command appear here. Approve only computers you recognize.</p>
         </div>
       </div>
-      {error && <p className="form-error" role="alert">{error}</p>}
+      {error && <p className="form-error join-error" role="alert">{error}</p>}
       {pending.length ? (
         <div className="table-scroll">
           <table>
@@ -76,7 +76,7 @@ export function JoinRequests({ requests, request, canDecide, onChanged, onConfir
                   <td>{ago(row.lastPollAt)}</td>
                   <td className="join-actions">
                     {canDecide ? <>
-                      <button className="button small" disabled={busy === row.id} onClick={() => void act(row, 'approve')}><Check size={14} /> Approve</button>
+                      <button className="button primary small" disabled={busy === row.id} onClick={() => void act(row, 'approve')}><Check size={14} /> Approve</button>
                       <button className="button small secondary" disabled={busy === row.id} onClick={() => void act(row, 'deny')}><X size={14} /> Deny</button>
                     </> : <small className="muted">Operator or administrator required</small>}
                   </td>

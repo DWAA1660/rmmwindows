@@ -203,6 +203,12 @@
   background: #2f6a58;
   color: #e4fff4;
 }
+.rs-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9;
+  background: rgba(5, 15, 18, 0.35);
+}
 .rs-sheet {
   position: absolute;
   left: 8px;
@@ -277,7 +283,7 @@
   border: 1px solid #3c5b5f;
   background: #1b363c;
   color: #d4e5e0;
-  font-size: 14px !important;
+  font-size: 16px !important;
 }
 .rs-sheet-status {
   display: flex;

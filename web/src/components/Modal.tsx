@@ -15,18 +15,21 @@ export function Modal({
   wide?: boolean;
 }) {
   const container = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     const first = container.current?.querySelector<HTMLElement>(
       'input:not([disabled]),textarea:not([disabled]),select:not([disabled]),button:not([disabled])',
     );
-    first?.focus();
+    first?.focus({ preventScroll: true });
     const handler = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape') onCloseRef.current();
       if (event.key === 'Tab') {
         const elements = Array.from(
           container.current?.querySelectorAll<HTMLElement>(
-            'button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),a[href]',
+            'button:not(:disabled),input:not(:disabled),textarea:not([disabled]),select:not([disabled]),a[href]',
           ) || [],
         );
         const firstEl = elements[0];
@@ -45,7 +48,7 @@ export function Modal({
       document.removeEventListener('keydown', handler);
       previous?.focus?.();
     };
-  }, [onClose]);
+  }, []);
 
   return (
     <div

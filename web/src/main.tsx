@@ -319,6 +319,15 @@ function App() {
     return () => window.removeEventListener('session-expired', expired);
   }, []);
 
+  useEffect(() => {
+    if (!mobileNav) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileNav(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [mobileNav]);
+
   const refresh = useCallback(
     async (showLoading = false) => {
       if (!user) return;
@@ -656,7 +665,17 @@ function App() {
   return (
     <div className="app-shell">
       <aside className={`sidebar ${mobileNav ? 'sidebar-open' : ''}`}>
-        <Brand />
+        <div className="sidebar-head">
+          <Brand />
+          <button
+            type="button"
+            className="icon-button mobile-sidebar-close"
+            onClick={() => setMobileNav(false)}
+            aria-label="Close navigation"
+          >
+            <X size={18} />
+          </button>
+        </div>
         <nav className="nav-sections" aria-label="Console sections">
           {navSections.map((section) => (
             <div className="nav-group" key={section.label}>
