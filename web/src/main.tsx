@@ -257,6 +257,7 @@ function App() {
   const [filter, setFilter] = useState('all');
   const [selected, setSelected] = useState<string[]>([]);
   const [mobileNav, setMobileNav] = useState(false);
+  const mobileMenu = useRef<HTMLButtonElement>(null);
   const [lastRefresh, setLastRefresh] = useState<string>();
 
   const [detail, setDetail] = useState<Endpoint | null>(null);
@@ -318,6 +319,22 @@ function App() {
     window.addEventListener('session-expired', expired);
     return () => window.removeEventListener('session-expired', expired);
   }, []);
+
+  const dismissMobileNav = useCallback(() => {
+    setMobileNav(false);
+    if (window.matchMedia('(max-width: 800px)').matches) {
+      mobileMenu.current?.focus();
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!mobileNav) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') dismissMobileNav();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [mobileNav, dismissMobileNav]);
 
   const refresh = useCallback(
     async (showLoading = false) => {
@@ -656,7 +673,17 @@ function App() {
   return (
     <div className="app-shell">
       <aside className={`sidebar ${mobileNav ? 'sidebar-open' : ''}`}>
-        <Brand />
+        <div className="sidebar-head">
+          <Brand />
+          <button
+            type="button"
+            className="icon-button mobile-sidebar-close"
+            onClick={dismissMobileNav}
+            aria-label="Close navigation"
+          >
+            <X size={18} />
+          </button>
+        </div>
         <nav className="nav-sections" aria-label="Console sections">
           {navSections.map((section) => (
             <div className="nav-group" key={section.label}>
@@ -728,6 +755,7 @@ function App() {
             <button
               type="button"
               className="icon-button mobile-menu"
+              ref={mobileMenu}
               onClick={() => setMobileNav(!mobileNav)}
               aria-label="Toggle navigation"
             >
@@ -1442,6 +1470,7 @@ function App() {
                 <button
                   type="button"
                   className="button secondary small"
+                  autoFocus
                   onClick={() => {
                     navigator.clipboard
                       .writeText(newToken)

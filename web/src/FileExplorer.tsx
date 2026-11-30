@@ -82,6 +82,7 @@ export function FileExplorer({ endpoint, request, canWrite }: {
   const [replaceExisting, setReplaceExisting] = useState(false);
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const tableWrapRef = useRef<HTMLDivElement>(null);
   const uploadCancelled = useRef(false);
   const [renderLimit, setRenderLimit] = useState(RENDER_STEP);
   const [now, setNow] = useState(Date.now());
@@ -97,10 +98,12 @@ export function FileExplorer({ endpoint, request, canWrite }: {
 
   const listingRef = useRef<Listing | null>(null);
   const show = (next: Listing) => {
-    if (listingRef.current?.path !== next.path) { setSelected(new Set()); setRenderLimit(RENDER_STEP); }
+    const pathChanged = listingRef.current?.path !== next.path;
+    if (pathChanged) { setSelected(new Set()); setRenderLimit(RENDER_STEP); }
     listingRef.current = next;
     setListing(next);
     setPathInput(next.path);
+    if (pathChanged && tableWrapRef.current) tableWrapRef.current.scrollTop = 0;
   };
 
   /** Opens a folder ('' = This PC). Newest click wins; a cached listing shows instantly and refreshes. */
@@ -559,7 +562,7 @@ export function FileExplorer({ endpoint, request, canWrite }: {
         </div>
       ) : (
         <>
-          <div className="table-scroll fx-table-wrap">
+          <div className="table-scroll fx-table-wrap" ref={tableWrapRef}>
             <table className="fx-table">
               <thead>
                 <tr>

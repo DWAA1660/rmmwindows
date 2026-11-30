@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { ChevronDown, ChevronRight, CircleStop, Download, Loader2, Play, RefreshCw, ShieldCheck, Terminal, TriangleAlert, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, CircleStop, Download, Loader2, Play, RefreshCw, ShieldCheck, Terminal, TriangleAlert, X } from 'lucide-react';
 import { progressOutput } from './progress';
 import './TerminalConsole.css';
 
@@ -37,6 +37,9 @@ function EndpointTerminal({ endpoint, request, onClose, onError }: Props) {
   const replying = useRef(false);
   const [submitting, setSubmitting] = useState(false), [uncertain, setUncertain] = useState<PendingCommand | null>(null), [ending, setEnding] = useState(false);
   const [autoFollow, setAutoFollow] = useState(true), [expanded, setExpanded] = useState<Set<string>>(new Set()), [now, setNow] = useState(Date.now());
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [viewport, setViewport] = useState<{ height: number; top: number } | null>(null);
+  const [historyCount, setHistoryCount] = useState(0);
   const api = useRef(request), report = useRef(onError), leave = useRef(onClose);
   api.current = request; report.current = onError; leave.current = onClose;
   const mounted = useRef(false), sessionRef = useRef<Session | null>(null), jobsRef = useRef<Job[]>([]);
@@ -137,6 +140,7 @@ function EndpointTerminal({ endpoint, request, onClose, onError }: Props) {
     const timer = window.setInterval(() => { setNow(Date.now()); void poll(); }, 1000);
     const pagehide = () => { if (sessionRef.current) closeBestEffort(sessionRef.current.id); };
     const keys = (event: globalThis.KeyboardEvent) => {
+      if (event.isComposing) return;
       if (event.key === 'Escape') { event.preventDefault(); void endSession(); return; }
       if (event.key !== 'Tab') return;
       const candidates = Array.from(dialog.current?.querySelectorAll<HTMLElement>('button:not(:disabled),textarea:not(:disabled),select:not(:disabled),input:not(:disabled),a[href],summary,[tabindex="0"]') || []).filter(element => element.getClientRects().length > 0);
@@ -156,8 +160,44 @@ function EndpointTerminal({ endpoint, request, onClose, onError }: Props) {
       });
     };
   }, []);
+  useEffect(() => {
+    const visual = window.visualViewport;
+    if (!visual) return;
+    const isNarrowOrTouch = () => window.innerWidth <= 760 || window.matchMedia?.('(pointer: coarse)').matches;
+    const update = () => {
+      if (!isNarrowOrTouch()) { setViewport(null); return; }
+      const keyboardShown = window.innerHeight - visual.height > 80;
+      setViewport(keyboardShown ? { height: visual.height, top: visual.offsetTop } : null);
+    };
+    update();
+    visual.addEventListener('resize', update);
+    visual.addEventListener('scroll', update);
+    window.addEventListener('resize', update);
+    return () => {
+      visual.removeEventListener('resize', update);
+      visual.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+    };
+  }, []);
   useEffect(() => { if (autoFollow && timeline.current) timeline.current.scrollTop = timeline.current.scrollHeight; }, [jobs, output, expanded, autoFollow]);
-  useEffect(() => { if (session?.status === 'open' && !submitting && !uncertain) editor.current?.focus(); }, [session?.id, submitting, uncertain]);
+  useEffect(() => {
+    if (session?.status === 'open' && !submitting && !uncertain && !window.matchMedia?.('(pointer: coarse)').matches) {
+      editor.current?.focus({ preventScroll: true });
+    }
+  }, [session?.id, submitting, uncertain]);
+
+  const stepHistory = (direction: -1 | 1) => {
+    if (!history.current.length) return;
+    if (direction < 0) {
+      if (historyPosition.current === null) { historyDraft.current = command; historyPosition.current = history.current.length; }
+      historyPosition.current = Math.max(0, historyPosition.current - 1);
+      setCommand(history.current[historyPosition.current]);
+    } else if (historyPosition.current !== null) {
+      historyPosition.current++;
+      if (historyPosition.current >= history.current.length) { historyPosition.current = null; setCommand(historyDraft.current); }
+      else setCommand(history.current[historyPosition.current]);
+    }
+  };
 
   const send = async (retry?: PendingCommand) => {
     const current = sessionRef.current;
@@ -170,7 +210,7 @@ function EndpointTerminal({ endpoint, request, onClose, onError }: Props) {
       const job = await api.current<Job>(`/terminals/${current.id}/commands`, 'POST', pending);
       pendingRequest.current = null;
       acceptJobs([job]);
-      if (!knownCommands.current.has(job.id)) { knownCommands.current.add(job.id); history.current.push(pending.command); }
+      if (!knownCommands.current.has(job.id)) { knownCommands.current.add(job.id); history.current.push(pending.command); setHistoryCount(history.current.length); }
       if (mounted.current) {
         setCommand(''); setUncertain(null); setExpanded(new Set([job.id])); historyPosition.current = null;
         void poll();
@@ -191,12 +231,10 @@ function EndpointTerminal({ endpoint, request, onClose, onError }: Props) {
     const lastLine = !target.value.slice(target.selectionEnd).includes('\n');
     if (event.key === 'ArrowUp' && firstLine && history.current.length) {
       event.preventDefault();
-      if (historyPosition.current === null) { historyDraft.current = command; historyPosition.current = history.current.length; }
-      historyPosition.current = Math.max(0, historyPosition.current - 1); setCommand(history.current[historyPosition.current]);
+      stepHistory(-1);
     } else if (event.key === 'ArrowDown' && lastLine && historyPosition.current !== null) {
-      event.preventDefault(); historyPosition.current++;
-      if (historyPosition.current >= history.current.length) { historyPosition.current = null; setCommand(historyDraft.current); }
-      else setCommand(history.current[historyPosition.current]);
+      event.preventDefault();
+      stepHistory(1);
     }
   };
   const inFlight = jobs.find(job => active(job.status));
@@ -221,7 +259,7 @@ function EndpointTerminal({ endpoint, request, onClose, onError }: Props) {
   const minutesLeft = session ? Math.max(0, Math.ceil((Date.parse(session.expiresAt) - now) / 60000)) : 0;
   const name = endpoint.displayName || endpoint.hostname;
 
-  return <div className="terminal-backdrop">
+  return <div className={`terminal-backdrop${viewport ? ' terminal-keyboard-open' : ''}`} style={viewport ? { height: viewport.height, top: viewport.top, bottom: 'auto' } : undefined}>
     <div className="terminal-dialog" role="dialog" aria-modal="true" aria-labelledby={headingId} aria-describedby={descriptionId} tabIndex={-1} ref={dialog}>
       <header className="terminal-heading">
         <div className="terminal-heading-icon"><Terminal size={22} /></div>
@@ -232,10 +270,19 @@ function EndpointTerminal({ endpoint, request, onClose, onError }: Props) {
         <span className={`terminal-state ${ended ? 'is-ended' : inFlight ? 'is-busy' : ''}`} role="status"><i />{creating ? 'Opening terminal' : ended ? 'Session ended' : endpoint.online === false ? 'Endpoint offline' : inFlight ? inFlight.status === 'running' ? 'Running command' : 'Waiting for endpoint' : session ? 'Ready' : 'Not connected'}</span>
         <span className="terminal-session-clock">{session && !ended ? `${minutesLeft} min remaining` : 'Persistent Windows PowerShell'}</span>
         <label className="terminal-follow"><input type="checkbox" checked={autoFollow} onChange={event => setAutoFollow(event.target.checked)} />Follow output</label>
-        <button type="button" className="terminal-light-button" onClick={() => void poll()} disabled={!session || ending} title="Refresh command status and output"><RefreshCw size={13} />Refresh</button>
+        <button type="button" className="terminal-light-button" onClick={() => void poll()} disabled={!session || ending} title="Refresh command status and output"><RefreshCw size={13} /><span>Refresh</span></button>
         <button type="button" className="terminal-end-button" onClick={() => void endSession()} disabled={ending}><CircleStop size={14} />{ending ? 'Ending…' : ended || !session ? 'Close window' : 'End session'}</button>
       </div>
-      <div className="terminal-info" id={descriptionId}><ShieldCheck size={15} /><p>Variables, functions and the current folder stay in the same PowerShell process. Agent 0.1.15+ supports line replies to Read-Host and native stdin prompts while a command runs. Full-screen tools and secure prompts are unsupported. Do not enter secrets. Ending the session stops its process at the next agent check, within about 10 seconds.</p></div>
+      <div className={`terminal-info${infoOpen ? ' is-open' : ''}`} id={descriptionId}>
+        <div className="terminal-info-summary">
+          <ShieldCheck size={15} />
+          <span>Persistent PowerShell session · No secrets</span>
+          <button type="button" className="terminal-info-toggle" aria-expanded={infoOpen} onClick={() => setInfoOpen(open => !open)}>
+            {infoOpen ? 'Hide' : 'Details'}
+          </button>
+        </div>
+        <p>Variables, functions and the current folder stay in the same PowerShell process. Agent 0.1.15+ supports line replies to Read-Host and native stdin prompts while a command runs. Full-screen tools and secure prompts are unsupported. Do not enter secrets. Ending the session stops its process at the next agent check, within about 10 seconds.</p>
+      </div>
       {(createError || pollError || endError) && <div className="terminal-error" role="alert"><TriangleAlert size={16} /><div>{endError || createError || `Viewing is temporarily interrupted: ${pollError}`}<small>{createError ? 'Persistent terminals need agent 0.1.7 or later.' : 'Command execution is never retried automatically.'}</small></div>{createError && <button type="button" className="terminal-light-button" disabled={creating} onClick={() => void openSession()}>Retry opening</button>}</div>}
       {endpoint.online === false && !ended && <div className="terminal-notice">The endpoint is offline. Commands stay in the editor until you send them after it reconnects.</div>}
       {ended && <div className="terminal-notice">{expired && session?.status !== 'closed' ? 'The two-hour terminal session ended.' : endingReason(session?.reason)} A new terminal starts a fresh PowerShell process.</div>}
@@ -252,7 +299,16 @@ function EndpointTerminal({ endpoint, request, onClose, onError }: Props) {
         {uncertain && <div className="terminal-uncertain" role="alert"><TriangleAlert size={16} /><div><strong>Command delivery needs checking</strong><p>{sendError} The request may already be queued or running. An explicit retry uses the same request ID; if it never reached the server, it queues this command once.</p></div><button type="button" className="terminal-light-button" disabled={submitting || ending} onClick={() => void send(uncertain)}>{submitting ? <Loader2 size={14} className="terminal-spin" /> : <RefreshCw size={14} />}Retry same request</button></div>}
         <label htmlFor={`${headingId}-command`} className="terminal-prompt"><span>PS</span><code>{session?.workingDirectory || endpoint.hostname}&gt;</code></label>
         <div className="terminal-input-row"><textarea id={`${headingId}-command`} ref={editor} rows={3} maxLength={262144} value={command} onChange={event => { setCommand(event.target.value); historyPosition.current = null; }} onKeyDown={editorKeys} readOnly={!!uncertain} disabled={!session || ended || submitting || ending} placeholder={inFlight ? 'Waiting for the current command to finish…' : 'Get-Location'} aria-label="PowerShell command" spellCheck={false} autoCapitalize="off" autoCorrect="off" /><button type="button" className="terminal-run-button" disabled={disabled || !command.trim()} onClick={() => void send()}>{submitting ? <Loader2 size={16} className="terminal-spin" /> : <Play size={15} />}{submitting ? 'Sending' : 'Run command'}</button></div>
-        <div className="terminal-composer-footer"><span><kbd>Enter</kbd> run <span>·</span> <kbd>Shift Enter</kbd> new line <span>·</span> <kbd>↑ ↓</kbd> history</span><label>Command timeout<select value={timeoutSeconds} onChange={event => setTimeoutSeconds(Number(event.target.value))} disabled={submitting || !!uncertain || ending}><option value={60}>1 minute</option><option value={300}>5 minutes</option><option value={900}>15 minutes</option><option value={1800}>30 minutes</option><option value={3600}>60 minutes</option></select></label></div>
+        <div className="terminal-composer-footer">
+          <span className="terminal-key-hints"><kbd>Enter</kbd> run <span>·</span> <kbd>Shift Enter</kbd> new line <span>·</span> <kbd>↑ ↓</kbd> history</span>
+          {historyCount > 0 && (
+            <div className="terminal-history-nav" role="group" aria-label="Command history">
+              <button type="button" className="terminal-light-button" disabled={disabled} title="Previous command" aria-label="Previous command" onClick={() => stepHistory(-1)}><ArrowUp size={13} /></button>
+              <button type="button" className="terminal-light-button" disabled={disabled} title="Next command" aria-label="Next command" onClick={() => stepHistory(1)}><ArrowDown size={13} /></button>
+            </div>
+          )}
+          <label>Command timeout<select value={timeoutSeconds} onChange={event => setTimeoutSeconds(Number(event.target.value))} disabled={submitting || !!uncertain || ending}><option value={60}>1 minute</option><option value={300}>5 minutes</option><option value={900}>15 minutes</option><option value={1800}>30 minutes</option><option value={3600}>60 minutes</option></select></label>
+        </div>
       </div>
     </div>
   </div>;

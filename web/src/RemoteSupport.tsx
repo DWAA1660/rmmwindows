@@ -2023,7 +2023,9 @@ export function RemoteSupport() {
             </button>
           </div>
           {moreOpen && (
-            <div className="rs-sheet" role="dialog" aria-label="More remote support options">
+            <>
+              <div className="rs-sheet-backdrop" onClick={() => setMoreOpen(false)} aria-hidden="true" />
+              <div className="rs-sheet" role="dialog" aria-label="More remote support options">
               <div className="rs-sheet-head">
                 <strong>Options</strong>
                 <button type="button" onClick={() => setMoreOpen(false)} aria-label="Close options">
@@ -2119,7 +2121,8 @@ export function RemoteSupport() {
                 {hasFrame && fps > 0 ? ` · ${fps} fps` : ""}
                 {display.width > 0 ? ` · ${display.width} × ${display.height}` : ""}
               </p>
-            </div>
+              </div>
+            </>
           )}
         </div>
       )}
