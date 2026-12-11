@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Search,
   ShieldOff,
+  Sparkles,
   Terminal,
   X,
 } from 'lucide-react';
@@ -44,6 +45,7 @@ export function EndpointInspector({
   onOpenTerminal,
   onOpenFiles,
   onRunPowerShell,
+  onAskAi,
   onQueueInventory,
   onOpenReboot,
   onOpenJob,
@@ -60,6 +62,7 @@ export function EndpointInspector({
   onOpenTerminal: (ep: Endpoint) => void;
   onOpenFiles: (ep: Endpoint) => void;
   onRunPowerShell: (ep: Endpoint) => void;
+  onAskAi?: (ep: Endpoint) => void;
   onQueueInventory: (ids: string[]) => Promise<void>;
   onOpenReboot: (ep: Endpoint) => void;
   onOpenJob: (job: Job) => void;
@@ -305,6 +308,16 @@ export function EndpointInspector({
                 onClick={() => onRunPowerShell(endpoint)}
               >
                 <Terminal size={14} /> Run PowerShell
+              </button>
+            )}
+            {canAct && onAskAi && (
+              <button
+                type="button"
+                className="button secondary small"
+                disabled={endpoint.revoked}
+                onClick={() => onAskAi(endpoint)}
+              >
+                <Sparkles size={14} /> Ask AI
               </button>
             )}
             <button

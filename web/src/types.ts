@@ -107,6 +107,7 @@ export type View =
   | 'software'
   | 'network'
   | 'firewall'
+  | 'ai'
   | 'scripts'
   | 'schedules'
   | 'activity'

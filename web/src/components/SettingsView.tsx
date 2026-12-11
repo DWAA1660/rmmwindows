@@ -3,6 +3,7 @@ import type { RequestFn, User } from '../types';
 import { formatTimestamp } from '../uiUtils';
 import { AccountSettings } from '../AccountSettings';
 import { SupportSettings } from '../SupportSettings';
+import { AiSettings } from '../AiSettings';
 import { StatusBadge } from './UiPrimitives';
 import type { ConfirmDialogState } from './ConfirmDialog';
 
@@ -51,6 +52,15 @@ export function SettingsView({
       <AccountSettings user={user} request={request} onProfile={onProfile} />
 
       {user.role === 'admin' && <SupportSettings request={request} onError={onError} />}
+
+      {user.role === 'admin' && (
+        <AiSettings
+          request={request}
+          onError={onError}
+          onNotify={onNotify}
+          onConfirm={onConfirm}
+        />
+      )}
 
       <div className="settings-grid">
         <section className="panel settings-card">

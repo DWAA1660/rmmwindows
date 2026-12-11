@@ -191,6 +191,66 @@ export function openDatabase(filename) {
       CREATE INDEX IF NOT EXISTS firewall_alerts_fired ON firewall_alerts(fired_at);
       PRAGMA user_version=15;`);
   });
+  // v16: Gemini AI Operations Assistant — per-operator chat sessions, timeline messages,
+  // and durable human-in-the-loop approval records for endpoint control actions.
+  transaction(db, () => {
+    db.exec(`CREATE TABLE IF NOT EXISTS ai_sessions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        operator_name TEXT NOT NULL,
+        title TEXT NOT NULL,
+        model TEXT NOT NULL,
+        auto_approve_diagnostics INTEGER NOT NULL DEFAULT 0 CHECK(auto_approve_diagnostics IN (0,1)),
+        previous_interaction_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS ai_sessions_user ON ai_sessions(user_id, updated_at DESC);
+      CREATE TABLE IF NOT EXISTS ai_messages (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES ai_sessions(id) ON DELETE CASCADE,
+        role TEXT NOT NULL CHECK(role IN ('user','assistant','tool','system')),
+        content TEXT NOT NULL,
+        meta TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS ai_messages_session ON ai_messages(session_id, created_at, id);
+      CREATE TABLE IF NOT EXISTS ai_actions (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES ai_sessions(id) ON DELETE CASCADE,
+        interaction_id TEXT NOT NULL,
+        call_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        arguments TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        risk_level TEXT NOT NULL CHECK(risk_level IN ('low','medium','high')),
+        target_endpoint_ids TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL CHECK(status IN ('pending','executed','rejected','failed')),
+        decision_by TEXT,
+        decision_note TEXT,
+        result TEXT,
+        created_at TEXT NOT NULL,
+        resolved_at TEXT,
+        UNIQUE(session_id, interaction_id, call_id)
+      );
+      CREATE INDEX IF NOT EXISTS ai_actions_session ON ai_actions(session_id, created_at, id);
+      CREATE INDEX IF NOT EXISTS ai_actions_batch ON ai_actions(session_id, interaction_id, status);
+      PRAGMA user_version=16;`);
+  });
+  // v17: admin-managed Gemini API settings persisted encrypted at rest so operators
+  // do not need SSH/host file access to configure or rotate the API key.
+  transaction(db, () => {
+    db.exec(`CREATE TABLE IF NOT EXISTS ai_settings (
+        id INTEGER PRIMARY KEY CHECK(id=1),
+        api_key_enc TEXT,
+        api_key_hint TEXT,
+        default_model TEXT,
+        updated_at TEXT,
+        updated_by TEXT
+      );
+      INSERT OR IGNORE INTO ai_settings(id) VALUES (1);
+      PRAGMA user_version=17;`);
+  });
   return db;
 }
 

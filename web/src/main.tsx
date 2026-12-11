@@ -57,6 +57,7 @@ import type { PaletteItem } from './commandPaletteModel';
 import { BulkAgentUpdate } from './BulkAgentUpdate';
 import { NetworkScanner } from './NetworkScanner';
 import { Firewall } from './Firewall';
+import { AiAssistant } from './AiAssistant';
 import type {
   Audit,
   Chunk,
@@ -235,7 +236,11 @@ function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [selectedView, setView] = useState<View>('overview');
-  const view = selectedView === 'firewall' && user?.role === 'viewer' ? 'overview' : selectedView;
+  const view =
+    (selectedView === 'firewall' || selectedView === 'ai') && user?.role === 'viewer'
+      ? 'overview'
+      : selectedView;
+  const [aiFocusIds, setAiFocusIds] = useState<string[]>([]);
 
   const [endpoints, setEndpoints] = useState<Endpoint[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -509,6 +514,7 @@ function App() {
     {
       label: 'Automation',
       items: [
+        ...(user?.role === 'viewer' ? [] : [{ key: 'ai' as const, label: 'AI Assistant', icon: Sparkles }]),
         { key: 'scripts', label: 'Script library', icon: Code2 },
         { key: 'schedules', label: 'Schedules', icon: CalendarClock },
         {
@@ -557,6 +563,10 @@ function App() {
       title: 'Firewall',
       subtitle: 'WatchGuard Firebox traffic and log sources.',
     },
+    ai: {
+      title: 'AI Operations Assistant',
+      subtitle: 'Gemini-powered fleet diagnostics and human-approved at-most-once endpoint control.',
+    },
     scripts: {
       title: 'Script library',
       subtitle: 'Reusable PowerShell routines ready for ad-hoc execution or scheduling.',
@@ -584,7 +594,9 @@ function App() {
   };
 
   const paletteItems: PaletteItem[] = [
-    ...(Object.keys(pageInfo) as View[]).filter(key => key !== 'firewall' || user?.role !== 'viewer').map((key) => ({
+    ...(Object.keys(pageInfo) as View[])
+      .filter((key) => (key !== 'firewall' && key !== 'ai') || user?.role !== 'viewer')
+      .map((key) => ({
       id: 'page:' + key,
       kind: 'page' as const,
       title: pageInfo[key].title,
@@ -983,6 +995,20 @@ function App() {
             <Firewall request={api} canManage={user.role === 'admin'} onOpenScanner={() => changeView('network')} />
           )}
 
+          {view === 'ai' && user.role !== 'viewer' && (
+            <AiAssistant
+              endpoints={endpoints}
+              request={api}
+              isAdmin={user.role === 'admin'}
+              initialFocusIds={aiFocusIds}
+              onClearInitialFocus={() => setAiFocusIds([])}
+              onOpenJob={setJobDetail}
+              onOpenSettings={() => changeView('settings')}
+              onRefreshFleet={() => refresh(true)}
+              onNotify={notify}
+            />
+          )}
+
           {view === 'schedules' && (
             <SchedulesView
               schedules={schedules}
@@ -1124,6 +1150,11 @@ function App() {
               chooseEndpoints: true,
             });
             setDetail(null);
+          }}
+          onAskAi={(ep) => {
+            setAiFocusIds([ep.id]);
+            setDetail(null);
+            changeView('ai');
           }}
           onQueueInventory={async (ids) => {
             await queueJobs(ids, 'inventory', {});

@@ -15,6 +15,7 @@ import { mountJoinRequests } from './join-requests.mjs';
 import { mountFiles, validateFilesPayload } from './files.mjs';
 import { mountNetscan } from './netscan.mjs';
 import { createFirewall } from './firewall.mjs';
+import { mountAi } from './ai.mjs';
 import { randomToken, hashToken, passwordHash, verifyPassword, equalText, cookies, rateLimiter, MIN_PASSWORD_LENGTH } from './security.mjs';
 
 const nowIso = () => new Date().toISOString();
@@ -737,6 +738,13 @@ export function createApp(options = {}) {
   terminals.mountConsole(admin);
   mountJoinConsole(admin);
   files.mountConsole(admin);
+  mountAi(admin, {
+    db, env, audit, fail, str, integer, bool,
+    databasePath,
+    endpointView, jobView, getJob, endpointIds, validatePayload, insertJob,
+    agentUpdatePayload, agentUpdatePending,
+    aiClient: options.aiClient,
+  });
   app.use('/api', admin);
   app.use('/api', (req, res) => res.status(404).json({ error: 'API route not found.' }));
   const webPath = options.webPath || resolve(dirname(fileURLToPath(import.meta.url)), '../../web/dist');

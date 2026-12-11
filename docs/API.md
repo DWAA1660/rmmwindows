@@ -149,3 +149,20 @@ Operator routes (viewers read; operators/admins write; cookie + CSRF + Origin on
 - `POST /netscan/validate` (same body fields) -> `{targets,addresses,ports,probes,estimateSeconds}` without creating anything.
 - `GET /netscan/presets`; `POST /netscan/presets {kind:"targets"|"ports"|"test", name≤100, description?, targets?, ports?, …test fields, endpointIds?}`; `PUT /netscan/presets/:id` (kind fixed); `DELETE /netscan/presets/:id`. Names unique per kind (case-insensitive, 409). Audited `netscan.preset.*`.
 - Scanner stdout records: `RMMSCAN {"t":"start"|"progress"|"host"|"arp"|"names"|"end"|"error",…}` one per line; other output is ignored by the parser and still retained as job output.
+
+## Gemini AI Operations Assistant (schema 16–17, no agent change)
+
+Requires an `admin` or `operator` session (`viewer` receives `403`). Mutations require cookie + CSRF + exact `Origin`. Sessions and pending actions are scoped to the creating user account. API key can be configured by an administrator in **Settings → Gemini AI Operations** (stored encrypted at rest in SQLite schema 17) or via server env `GEMINI_API_KEY` (optional `GEMINI_MODEL`, default `gemini-4-hydrogen`).
+
+- Admin-only `GET /settings/ai` -> `{configured, source:"database"|"environment"|"none", hasStoredKey, hasEnvKey, keyHint, defaultModel, allowedModels, updatedAt, updatedBy}` (`403` for operator/viewer; never returns the API key).
+- Admin-only `PATCH /settings/ai {apiKey?, clearApiKey?, defaultModel?, currentPassword?}` -> updates encrypted stored API key and/or default model immediately without restarting the server. Setting or clearing `apiKey` requires the acting administrator's `currentPassword` (403 on mismatch). Audited `ai.settings.updated` without any secret values.
+- `GET /ai/status` -> `{configured, source, defaultModel, allowedModels:[{id,label,description}], executionPolicy:"human-in-the-loop-at-most-once"}`. Never returns API keys.
+- `GET /ai/sessions` -> `{sessions:[{id,title,model,autoApproveDiagnostics,hasPendingActions,pendingActionCount,messageCount,createdAt,updatedAt}]}` (newest 50 for caller).
+- `POST /ai/sessions {title?, model?, autoApproveDiagnostics?}` -> `201` `{session, messages, actions, pendingActions}`. Audited `ai.session.created`.
+- `GET /ai/sessions/:id` -> `{session, messages, actions, pendingActions}`.
+- `PATCH /ai/sessions/:id {title?, model?, autoApproveDiagnostics?}` -> updated session snapshot.
+- `DELETE /ai/sessions/:id` -> `{ok:true}` (409 while a turn is in flight). Audited `ai.session.deleted`.
+- `POST /ai/sessions/:id/messages {message, endpointIds?}` (30/min per user; 503 if `GEMINI_API_KEY` is unset; 409 if pending actions remain unresolved or a turn is already in flight) -> runs Gemini Interactions API tool loop with stateful `previous_interaction_id`, auto-executing read-only fleet tools and pausing on endpoint-control tool calls as `pending` actions. Returns updated `{session, messages, actions, pendingActions}`. Audited `ai.chat.turn` and `ai.action.proposed`.
+- `POST /ai/sessions/:id/actions/:actionId/approve {note?}` -> atomically transitions a `pending` action (409 if already resolved), queues the validated at-most-once RMM job(s)/mutation, audits `ai.action.approved` + standard job/file/group audit, and automatically resumes Gemini with matched `function_result` steps once all actions in that interaction batch are resolved.
+- `POST /ai/sessions/:id/actions/:actionId/reject {reason?|note?}` -> marks the pending action `rejected` without executing any endpoint work, audits `ai.action.rejected`, and resumes Gemini once the batch is resolved.
+- `POST /ai/sessions/:id/actions/resolve-all {decision:"approve"|"reject", note?}` -> resolves all pending actions in the session and resumes Gemini.
