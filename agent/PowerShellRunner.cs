@@ -8,6 +8,7 @@ public sealed class PowerShellRunner
     public async Task<ProcessResult> RunScriptAsync(string script, string workingDirectory,
         Func<string, string, Task> onOutput, int timeoutSeconds, CancellationToken stoppingToken)
     {
+        if (OperatingSystem.IsLinux()) return await LinuxScripts.RunScriptAsync(script, workingDirectory, onOutput, timeoutSeconds, stoppingToken);
         Directory.CreateDirectory(workingDirectory);
         var scriptPath = Path.Combine(workingDirectory, "command.ps1");
         var wrapperPath = Path.Combine(workingDirectory, "invoke.ps1");
@@ -72,6 +73,7 @@ public sealed class PowerShellRunner
     public Task<ProcessResult> ScheduleRebootAsync(int delaySeconds, string reason, Func<string, string, Task> onOutput, CancellationToken ct)
     {
         if (delaySeconds is < 30 or > 86400) throw new ArgumentOutOfRangeException(nameof(delaySeconds));
+        if (OperatingSystem.IsLinux()) return LinuxScripts.ScheduleRebootAsync(delaySeconds, reason, onOutput, ct);
         var start = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "shutdown.exe"))
         {
             UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden,

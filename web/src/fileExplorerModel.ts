@@ -1,13 +1,25 @@
 // Pure helpers for the remote file explorer (unit tested in web/test/file-explorer.test.mjs).
 
-/** Joins a Windows folder and a child name ("C:\" + "x" -> "C:\x"; "C:\a" + "x" -> "C:\a\x"). */
+export type Platform = 'windows' | 'linux';
+/** Linux paths start with "/"; Windows paths with a drive letter. */
+export const isPosix = (path: string) => path.startsWith('/');
+/** Name of the top level that lists drives (Windows) or mounted file systems (Linux). */
+export const rootLabel = (platform: Platform = 'windows') => platform === 'linux' ? 'This computer' : 'This PC';
+
+/** Joins a folder and a child name ("C:\" + "x" -> "C:\x"; "C:\a" + "x" -> "C:\a\x"; "/" + "x" -> "/x"; "/a" + "x" -> "/a/x"). */
 export function joinPath(folder: string, name: string): string {
-  return folder.endsWith('\\') ? folder + name : `${folder}\\${name}`;
+  const separator = isPosix(folder) ? '/' : '\\';
+  return folder.endsWith(separator) ? folder + name : `${folder}${separator}${name}`;
 }
 
-/** Parent of a Windows path; a drive root's parent is "" (This PC). */
+/** Parent of a path; a drive root's (or "/"'s) parent is "" (the drive / mount list). */
 export function parentPath(path: string): string {
-  if (!path || /^[a-z]:\\?$/i.test(path)) return '';
+  if (!path || /^[a-z]:\\?$/i.test(path) || path === '/') return '';
+  if (isPosix(path)) {
+    const trimmed = path.replace(/\/+$/, '');
+    const index = trimmed.lastIndexOf('/');
+    return index <= 0 ? '/' : trimmed.slice(0, index);
+  }
   const trimmed = path.replace(/\\+$/, '');
   const index = trimmed.lastIndexOf('\\');
   if (index < 0) return '';
@@ -15,10 +27,16 @@ export function parentPath(path: string): string {
   return /^[a-z]:$/i.test(parent) ? parent + '\\' : parent;
 }
 
-/** Breadcrumb trail: This PC, the drive, then each folder. */
-export function crumbs(path: string): { label: string; path: string }[] {
-  const trail = [{ label: 'This PC', path: '' }];
+/** Breadcrumb trail: This PC (or This computer), the drive or "/", then each folder. */
+export function crumbs(path: string, platform: Platform = isPosix(path) ? 'linux' : 'windows'): { label: string; path: string }[] {
+  const trail = [{ label: rootLabel(platform), path: '' }];
   if (!path) return trail;
+  if (isPosix(path)) {
+    trail.push({ label: '/', path: '/' });
+    let current = '/';
+    for (const part of path.split('/').filter(Boolean)) { current = joinPath(current, part); trail.push({ label: part, path: current }); }
+    return trail;
+  }
   const parts = path.replace(/\\+$/, '').split('\\').filter(Boolean);
   let current = '';
   for (const [index, part] of parts.entries()) {
@@ -69,18 +87,21 @@ export const MAX_UPLOAD_BYTES = 1024 ** 3;
 
 export const isZip = (name: string) => /\.zip$/i.test(name);
 
-/** Default "Extract to" folder: next to the zip, named after it ("C:\a\b.zip" -> "C:\a\b"). */
+/** Default "Extract to" folder: next to the zip, named after it ("C:\a\b.zip" -> "C:\a\b", "/a/b.zip" -> "/a/b"). */
 export function extractDestination(zipPath: string): string {
   const folder = parentPath(zipPath);
-  const name = zipPath.slice(zipPath.lastIndexOf('\\') + 1).replace(/\.zip$/i, '').replace(/[. ]+$/, '') || 'extracted';
+  const separator = isPosix(zipPath) ? '/' : '\\';
+  const base = zipPath.slice(zipPath.lastIndexOf(separator) + 1).replace(/\.zip$/i, '');
+  const name = (isPosix(zipPath) ? base : base.replace(/[. ]+$/, '')) || 'extracted';
   return joinPath(folder, name);
 }
 
-/** Names the server/agent would refuse, checked before spending time on an upload. */
+/** Names the server/agent would refuse, checked before spending time on an upload. Uploads are stored on the
+ *  server under portable names first, so the Windows rules apply to every platform. */
 export function uploadNameProblem(name: string): string | null {
   if (!name || name.length > 255) return 'Names must be 1 to 255 characters.';
   if (/[\u0000-\u001f\\/:*?"<>|]/.test(name) || /[. ]$/.test(name) || /^(con|prn|aux|nul|conin\$|conout\$|com[1-9]|lpt[1-9])$/i.test(name.split('.')[0].trimEnd()))
-    return 'Windows does not allow this file name.';
+    return 'This file name is not allowed (\\ / : * ? " < > |, a trailing dot or space, or a reserved device name).';
   return null;
 }
 

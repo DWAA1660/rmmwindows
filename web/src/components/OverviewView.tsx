@@ -104,7 +104,7 @@ export function OverviewView({
             <Monitor size={14} /> Total endpoints
           </span>
           <strong className="kpi-value tabular">{endpoints.length.toLocaleString()}</strong>
-          <span className="kpi-meta">Active Windows fleet</span>
+          <span className="kpi-meta">Active fleet</span>
         </button>
 
         <button
@@ -247,7 +247,7 @@ export function OverviewView({
             ) : (
               <EmptyState
                 title="No endpoints enrolled"
-                description="Install the Windows agent on a library workstation or server to start monitoring."
+                description="Install the agent on a library Windows or Linux workstation or server to start monitoring."
                 action={
                   <button
                     type="button"
@@ -267,7 +267,7 @@ export function OverviewView({
             <div className="panel-heading">
               <div>
                 <h2>Storage watch</h2>
-                <p>Highest C: drive utilization</p>
+                <p>Highest system disk utilization (C: or /)</p>
               </div>
               <HardDrive size={16} className="muted-icon" />
             </div>

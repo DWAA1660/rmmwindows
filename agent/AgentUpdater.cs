@@ -33,7 +33,9 @@ internal sealed record StagedUpdate(string Version, string Directory);
 /// </summary>
 internal sealed class AgentUpdater : IDisposable
 {
-    internal const string DownloadPath = "/downloads/library-rmm-agent-win-x64.zip";
+    internal const string WindowsDownloadPath = "/downloads/library-rmm-agent-win-x64.zip";
+    /// <summary>Fixed same-origin package path for this platform's runtime (win-x64 zip or linux-x64 tar.gz).</summary>
+    internal static string DownloadPath => OperatingSystem.IsLinux() ? LinuxUpdater.DownloadPath : WindowsDownloadPath;
     internal const string ServiceName = "LibraryRmmAgent";
     internal const int MaxAttemptsPerPackage = 3;
     private const long MaxPackageBytes = 256L * 1024 * 1024;
@@ -101,6 +103,7 @@ internal sealed class AgentUpdater : IDisposable
 
     internal static string? InstalledDirectory()
     {
+        if (OperatingSystem.IsLinux()) return LinuxUpdater.InstalledDirectory();
         var path = Environment.ProcessPath;
         if (string.IsNullOrEmpty(path) || !Path.GetFileName(path).Equals("LibraryRmm.Agent.exe", StringComparison.OrdinalIgnoreCase)) return null;
         var directory = Path.GetDirectoryName(path);
@@ -142,7 +145,7 @@ internal sealed class AgentUpdater : IDisposable
         activeState=new UpdateAttemptState(manifest.Version, manifest.Sha256, samePackage ? state!.Attempts + 1 : 1, clock());
         WriteState(activeState);
         RemoveStaleStaging(keep: null);
-        var archive = Path.Combine(UpdatesDirectory, manifest.Sha256 + ".zip");
+        var archive = Path.Combine(UpdatesDirectory, manifest.Sha256 + (OperatingSystem.IsLinux() ? ".tar.gz" : ".zip"));
         var destination = Path.Combine(UpdatesDirectory, $"{manifest.Version}-{manifest.Sha256[..12]}");
         try
         {
@@ -199,7 +202,7 @@ internal sealed class AgentUpdater : IDisposable
         {
             // Per-endpoint manifest carries the group's automatic-update setting. The bearer
             // credential only ever goes to the configured server (redirects are disabled).
-            using var request = new HttpRequestMessage(HttpMethod.Get, "api/agent/update-manifest");
+            using var request = new HttpRequestMessage(HttpMethod.Get, "api/agent/update-manifest" + RuntimeQuery);
             request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", configuration.AgentToken);
             using var authenticated = await client.SendAsync(request, deadline.Token);
             if (authenticated.StatusCode == HttpStatusCode.OK)
@@ -212,7 +215,7 @@ internal sealed class AgentUpdater : IDisposable
             // Only an older server without the route falls back to the anonymous manifest.
             if (authenticated.StatusCode != HttpStatusCode.NotFound) throw new AgentApiException((int)authenticated.StatusCode);
         }
-        using var response = await client.GetAsync("api/agent-download", deadline.Token);
+        using var response = await client.GetAsync("api/agent-download" + RuntimeQuery, deadline.Token);
         if (response.StatusCode != HttpStatusCode.OK) throw new AgentApiException((int)response.StatusCode);
         var manifest = await response.Content.ReadFromJsonAsync<AgentPackageManifest>(AgentConfiguration.Json, deadline.Token)
             ?? throw new InvalidDataException("Empty agent package manifest.");
@@ -241,9 +244,12 @@ internal sealed class AgentUpdater : IDisposable
         }
     }
 
+    /// <summary>Linux agents ask for their own package; servers without Linux packages answer with win-x64, which is refused.</summary>
+    private static string RuntimeQuery => OperatingSystem.IsLinux() ? "?runtime=" + AgentPlatform.Runtime : "";
+
     internal static void ValidateManifest(AgentPackageManifest manifest)
     {
-        if (manifest.Runtime != "win-x64") throw new InvalidDataException("Agent package runtime is not win-x64.");
+        if (manifest.Runtime != AgentPlatform.Runtime) throw new InvalidDataException($"Agent package runtime is not {AgentPlatform.Runtime}.");
         if (manifest.DownloadUrl != DownloadPath) throw new InvalidDataException("Agent package URL is not the fixed same-origin download path.");
         if (!UpdateDiagnostics.ValidVersion(manifest.Version)) throw new InvalidDataException("Agent package version is invalid.");
         if (manifest.Sha256 is null || !Sha256Hex.IsMatch(manifest.Sha256)) throw new InvalidDataException("Agent package digest is invalid.");
@@ -300,6 +306,7 @@ internal sealed class AgentUpdater : IDisposable
 
     internal static void ExtractVerified(string archive, string destination, string expectedVersion)
     {
+        if (OperatingSystem.IsLinux()) { LinuxUpdater.ExtractVerified(archive, destination, expectedVersion, MaxExtractedBytes); return; }
         TryDeleteDirectory(destination);
         var root = Path.GetFullPath(destination).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         Directory.CreateDirectory(root);
@@ -392,6 +399,7 @@ internal sealed class AgentUpdater : IDisposable
 
     private void Launch(StagedUpdate staged,string installDirectory)
     {
+        if (OperatingSystem.IsLinux()) { LinuxUpdater.Launch(staged, installDirectory, configuration); return; }
         var helper=Path.Combine(staged.Directory,"apply-update.ps1");
         File.WriteAllText(helper,BuildHelperScript(staged,installDirectory,configuration),new UTF8Encoding(encoderShouldEmitUTF8Identifier:true));
         var start = new ProcessStartInfo(PowerShellRunner.PowerShellPath)

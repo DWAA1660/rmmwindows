@@ -53,6 +53,16 @@ internal static class AgentSelfTests
             ("relay passes arguments untouched and reports missing programs", ConsoleRelayTests.RelayArgumentsAsync),
             ("relay keeps long scrolling output and wide lines complete", ConsoleRelayTests.RelayLongOutputAsync)
         };
+        if (AgentPlatform.IsLinux)
+        {
+            // PowerShell, ConPTY console-relay and Windows-path checks have Linux counterparts in LinuxSelfTests.
+            var windowsOnly = new HashSet<Func<Task>>
+            {
+                TerminalSelfTests.RunAsync, ConsoleRelayTests.CommandLineQuotingAsync, ConsoleRelayTests.DirectBufferedProgressAsync, ConsoleRelayTests.RelayLiveProgressAsync,
+                ConsoleRelayTests.RelayTimeoutKillsTreeAsync, ConsoleRelayTests.RelayUnicodeAsync, ConsoleRelayTests.RelayArgumentsAsync, ConsoleRelayTests.RelayLongOutputAsync
+            };
+            tests = [.. tests.Where(test => !windowsOnly.Contains(test.Run)), .. LinuxSelfTests.Tests];
+        }
         var failed = 0;
         foreach (var test in tests)
         {
@@ -312,7 +322,7 @@ internal static class AgentSelfTests
         Assert(!AgentUpdater.IsNewer("0.1.0", "0.1.0") && !AgentUpdater.IsNewer("0.0.9", "0.1.0") && !AgentUpdater.IsNewer("0.2.0-beta", "0.1.0") && !AgentUpdater.IsNewer("x", "0.1.0"),
             "Equal, older, prerelease or malformed version accepted.");
         var sha = new string('a', 64);
-        var good = new AgentPackageManifest("0.1.1", "win-x64", sha, 10, AgentUpdater.DownloadPath);
+        var good = new AgentPackageManifest("0.1.1", AgentPlatform.Runtime, sha, 10, AgentUpdater.DownloadPath);
         AgentUpdater.ValidateManifest(good);
         foreach (var bad in new[] { good with { Runtime = "win-arm64" }, good with { DownloadUrl = "https://evil.test/a.zip" }, good with { DownloadUrl = "/downloads/other.zip" },
                      good with { Sha256 = "ABC" }, good with { SizeBytes = 0 }, good with { Version = "latest" } })
@@ -334,7 +344,7 @@ internal static class AgentSelfTests
     private static async Task UpdaterManifestRetryAsync()
     {
         var log = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
-        var manifest = new AgentPackageManifest("0.1.5", "win-x64", new string('a',64), 10, AgentUpdater.DownloadPath);
+        var manifest = new AgentPackageManifest("0.1.5", AgentPlatform.Runtime, new string('a',64), 10, AgentUpdater.DownloadPath);
         var calls = 0; var waits = new List<TimeSpan>();
         Task Wait(TimeSpan duration, CancellationToken ct) { ct.ThrowIfCancellationRequested(); waits.Add(duration); return Task.CompletedTask; }
         var result = await AgentUpdater.FetchManifestWithRetryAsync(() => {
@@ -358,16 +368,39 @@ internal static class AgentSelfTests
 
     private static byte[] BuildPackage(string version, byte[] executable, string? extraEntry = null, string? agentHash = null)
     {
+        var manifest = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            version, runtime = AgentPlatform.Runtime, agentSha256 = agentHash ?? Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(executable))
+        });
         using var memory = new MemoryStream();
+        if (AgentPlatform.IsLinux)
+        {
+            using (var gzip = new System.IO.Compression.GZipStream(memory, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+            using (var tar = new System.Formats.Tar.TarWriter(gzip, System.Formats.Tar.TarEntryFormat.Pax, leaveOpen: true))
+            {
+                void Add(string name, byte[] data, bool executableBit = false)
+                {
+                    var entry = new System.Formats.Tar.PaxTarEntry(System.Formats.Tar.TarEntryType.RegularFile, "library-rmm-agent/" + name)
+                    {
+                        DataStream = new MemoryStream(data),
+                        Mode = executableBit ? (UnixFileMode)0b111_101_101 : (UnixFileMode)0b110_100_100
+                    };
+                    tar.WriteEntry(entry);
+                }
+                Add("agent/" + LinuxUpdater.ExecutableName, executable, true);
+                Add("install.sh", Encoding.UTF8.GetBytes("#!/bin/bash\n# test installer; never executed by self-tests\nexit 1\n"), true);
+                Add("package-manifest.json", manifest);
+                if (extraEntry is not null)
+                    tar.WriteEntry(new System.Formats.Tar.PaxTarEntry(System.Formats.Tar.TarEntryType.RegularFile, extraEntry) { DataStream = new MemoryStream([1, 2, 3]) });
+            }
+            return memory.ToArray();
+        }
         using (var zip = new System.IO.Compression.ZipArchive(memory, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
         {
             void Add(string name, byte[] data) { using var entry = zip.CreateEntry(name).Open(); entry.Write(data); }
             Add("agent/LibraryRmm.Agent.exe", executable);
             Add("Install-Agent.ps1", Encoding.UTF8.GetBytes("# test installer; never executed by self-tests"));
-            Add("package-manifest.json", JsonSerializer.SerializeToUtf8Bytes(new
-            {
-                version, runtime = "win-x64", agentSha256 = agentHash ?? Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(executable))
-            }));
+            Add("package-manifest.json", manifest);
             if (extraEntry is not null) Add(extraEntry, [1, 2, 3]);
         }
         return memory.ToArray();
@@ -378,7 +411,7 @@ internal static class AgentSelfTests
         var executable = Encoding.UTF8.GetBytes("not a real executable");
         var package = BuildPackage("0.9.0", executable);
         var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(package));
-        AgentPackageManifest Manifest() => new("0.9.0", "win-x64", digest, package.Length, AgentUpdater.DownloadPath);
+        AgentPackageManifest Manifest() => new("0.9.0", AgentPlatform.Runtime, digest, package.Length, AgentUpdater.DownloadPath);
         foreach (var allowed in new[] { false, true })
         {
             var directory = CreateTemp();
@@ -423,15 +456,15 @@ internal static class AgentSelfTests
         {
             var executable = Encoding.UTF8.GetBytes("not a real executable");
             var package = BuildPackage("0.9.0", executable);
-            var handler = new PackageHandler(package, new AgentPackageManifest("0.9.0", "win-x64",
+            var handler = new PackageHandler(package, new AgentPackageManifest("0.9.0", AgentPlatform.Runtime,
                 Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(package)), package.Length, AgentUpdater.DownloadPath));
             var now = DateTimeOffset.UtcNow;
             using var updater = new AgentUpdater(TestConfiguration(directory), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, handler, () => now);
             Assert(await updater.PrepareAsync("0.9.0", CancellationToken.None) is null && handler.Downloads == 0, "Equal version downloaded a package.");
             var staged = await updater.PrepareAsync("0.1.0", CancellationToken.None);
-            Assert(staged is not null && File.ReadAllBytes(Path.Combine(staged.Directory, "agent", "LibraryRmm.Agent.exe")).SequenceEqual(executable), "Verified package was not staged.");
+            Assert(staged is not null && File.ReadAllBytes(Path.Combine(staged.Directory, "agent", AgentPlatform.IsLinux ? LinuxUpdater.ExecutableName : "LibraryRmm.Agent.exe")).SequenceEqual(executable), "Verified package was not staged.");
             Assert(updater.ReadState() is { Attempts: 1, Version: "0.9.0" }, "Attempt was not persisted.");
-            Assert(handler.Paths.All(path => path is "/api/agent/update-manifest" or "/api/agent-download" or AgentUpdater.DownloadPath), "Updater contacted an unexpected path.");
+            Assert(handler.Paths.All(path => path is "/api/agent/update-manifest" or "/api/agent-download" || path == AgentUpdater.DownloadPath), "Updater contacted an unexpected path.");
             Assert(await updater.PrepareAsync("0.1.0", CancellationToken.None) is null && handler.Downloads == 1, "Immediate retry ignored backoff (restart loop risk).");
 
             // Tampered archive: digest mismatch is rejected and nothing is staged.
@@ -457,7 +490,7 @@ internal static class AgentSelfTests
                          (BuildPackage("0.9.0", executable, agentHash: new string('0', 64)), "executable hash")
                      })
             {
-                var archive = Path.Combine(directory, label.Replace(' ', '-') + ".zip");
+                var archive = Path.Combine(directory, label.Replace(' ', '-') + (AgentPlatform.IsLinux ? ".tar.gz" : ".zip"));
                 File.WriteAllBytes(archive, bytes);
                 var target = Path.Combine(directory, "extract-" + label.Replace(' ', '-'));
                 var refused = false;
@@ -528,12 +561,14 @@ internal static class AgentSelfTests
             Directory.CreateDirectory(Path.Combine(work, "folder", "nested"));
             File.WriteAllText(Path.Combine(work, "folder", "nested", "deep.txt"), "deep");
             File.WriteAllText(Path.Combine(work, "a.txt"), "alpha");
-            File.WriteAllText(Path.Combine(work, "h.txt"), "hidden");
-            File.SetAttributes(Path.Combine(work, "h.txt"), FileAttributes.Hidden);
+            // Linux has no hidden attribute: dot-files are hidden.
+            var hiddenName = AgentPlatform.IsLinux ? ".h.txt" : "h.txt";
+            File.WriteAllText(Path.Combine(work, hiddenName), "hidden");
+            File.SetAttributes(Path.Combine(work, hiddenName), FileAttributes.Hidden);
 
             var listed = await RunFiles(new { action = "list", path = work }, policy);
             var entries = listed.GetProperty("entries").EnumerateArray().ToDictionary(entry => entry.GetProperty("name").GetString()!);
-            Assert(entries.Count == 3 && entries["a.txt"].GetProperty("size").GetInt64() == 5 && entries["h.txt"].GetProperty("hidden").GetBoolean()
+            Assert(entries.Count == 3 && entries["a.txt"].GetProperty("size").GetInt64() == 5 && entries[hiddenName].GetProperty("hidden").GetBoolean()
                 && !entries["a.txt"].GetProperty("hidden").GetBoolean() && entries["folder"].GetProperty("type").GetString() == "directory"
                 && listed.GetProperty("parent").GetString() == root, "Listing is missing entries, sizes, attributes or parent.");
             var drives = await RunFiles(new { action = "list", path = "" }, policy);
@@ -566,7 +601,7 @@ internal static class AgentSelfTests
             Assert((await RunFiles(new { action = "rename", path = Path.Combine(work, "made"), newName = "Renamed" }, policy)).GetProperty("ok").GetBoolean() && Directory.Exists(Path.Combine(work, "Renamed")), "Rename failed.");
             Assert((await RunFiles(new { action = "rename", path = Path.Combine(work, "Renamed"), newName = "renamed" }, policy)).GetProperty("ok").GetBoolean()
                 && new DirectoryInfo(work).GetDirectories().Any(directory => directory.Name == "renamed"), "Case-only rename failed.");
-            foreach (var bad in new[] { "..", "a/b", "x:y", "CON", "trailing.", "" })
+            foreach (var bad in AgentPlatform.IsLinux ? new[] { "..", ".", "a/b", "" } : new[] { "..", "a/b", "x:y", "CON", "trailing.", "" })
                 Assert(!(await RunFiles(new { action = "rename", path = Path.Combine(work, "renamed"), newName = bad }, policy)).GetProperty("ok").GetBoolean(), $"Unsafe new name accepted: '{bad}'.");
 
             var deletion = await RunFiles(new { action = "delete", paths = new[] { Path.Combine(work, "renamed") }, recursive = false }, policy);
@@ -628,7 +663,13 @@ internal static class AgentSelfTests
 
     private static async Task FileOperationsSafetyAsync()
     {
-        // The real agent policy: pure path checks, no file system access.
+        // The real agent policy: pure path checks, no file system access. (Linux paths: LinuxSelfTests.)
+        if (AgentPlatform.IsWindows) WindowsRealPolicyChecks();
+        await TempPolicyChecksAsync();
+    }
+
+    private static void WindowsRealPolicyChecks()
+    {
         var real = FileSafetyPolicy.ForAgent(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "LibraryRmm"));
         var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
@@ -654,7 +695,10 @@ internal static class AgentSelfTests
             try { FileOperations.ValidatePath(path); } catch (ArgumentException) { rejected = true; }
             Assert(rejected, $"Unsafe path accepted: {path}");
         }
+    }
 
+    private static async Task TempPolicyChecksAsync()
+    {
         // End to end with a temp policy: refusals keep going per item and change nothing.
         var root = CreateTemp();
         try
@@ -741,7 +785,7 @@ internal static class AgentSelfTests
             var data = Path.Combine(root, "agent-data");
             Directory.CreateDirectory(Path.Combine(data, "sub"));
             Assert(!(await RunFiles(Payload(data), policy, new MemoryTransfer { UploadSource = bytes })).GetProperty("ok").GetBoolean(), "Upload into the agent data folder.");
-            Assert(!(await RunFiles(Payload(destination, name: "..\\escape.exe"), policy, new MemoryTransfer { UploadSource = bytes })).GetProperty("ok").GetBoolean(), "Unsafe upload name accepted.");
+            Assert(!(await RunFiles(Payload(destination, name: AgentPlatform.IsLinux ? "../escape.exe" : "..\\escape.exe"), policy, new MemoryTransfer { UploadSource = bytes })).GetProperty("ok").GetBoolean(), "Unsafe upload name accepted.");
             if (TryCreateDirectoryLink(Path.Combine(root, "sneaky"), data))
             {
                 Assert(!(await RunFiles(Payload(Path.Combine(root, "sneaky")), policy, new MemoryTransfer { UploadSource = bytes })).GetProperty("ok").GetBoolean(), "Upload through a junction.");
@@ -802,7 +846,8 @@ internal static class AgentSelfTests
             Assert(!File.Exists(Path.Combine(output, "bomb.txt")), "An entry whose real size differs from the declared size was extracted.");
             Assert(Crc32.Finish(Crc32.Append(Crc32.Start, "123456789"u8)) == 0xCBF43926u, "CRC-32 check value is wrong.");
             var failedPaths = first.GetProperty("results").EnumerateArray().Select(item => item.GetProperty("path").GetString()!).ToArray();
-            Assert(!first.GetProperty("ok").GetBoolean() && first.GetProperty("files").GetInt32() == 4 && failedPaths.Length == 7
+            // "x/con.txt" is an ordinary name on Linux, a reserved device name on Windows.
+            Assert(!first.GetProperty("ok").GetBoolean() && first.GetProperty("files").GetInt32() == (AgentPlatform.IsLinux ? 5 : 4) && failedPaths.Length == (AgentPlatform.IsLinux ? 6 : 7)
                 && failedPaths.Any(path => path.EndsWith("bomb.txt")) && failedPaths.Contains("../evil.txt"), $"Unexpected extract result: {string.Join(" | ", failedPaths)}");
             Assert(!Directory.EnumerateFiles(output, "*.partial", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 }).Any(), "Temporary extract files were left behind.");
 
@@ -829,7 +874,7 @@ internal static class AgentSelfTests
             File.WriteAllText(Path.Combine(root, "not-a-zip.zip"), "plain text");
             Assert(!(await RunFiles(new { action = "extract", path = Path.Combine(root, "not-a-zip.zip"), destinationDirectory = Path.Combine(root, "bad") }, policy)).GetProperty("ok").GetBoolean()
                 && !Directory.Exists(Path.Combine(root, "bad")), "A damaged zip created output.");
-            foreach (var bad in new[] { "..\\x", "a\\..\\..\\x", "C:\\x", "x:y", "con" })
+            foreach (var bad in AgentPlatform.IsLinux ? new[] { "..\\x", "a\\..\\..\\x", "C:\\x", "x:y", "../x", "/abs" } : new[] { "..\\x", "a\\..\\..\\x", "C:\\x", "x:y", "con" })
             {
                 var refused = false;
                 try { FileOperations.EntryTarget(output, bad); } catch (ArgumentException) { refused = true; }

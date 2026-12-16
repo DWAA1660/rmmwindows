@@ -33,7 +33,7 @@ export function BulkActions({ selected, canAct, busy, groups, scope, onSelect, o
     return (
       <div className="bulk-bar idle" role="toolbar" aria-label="Actions for selected computers">
         <span className="bulk-hint">
-          Tick computers to act on them together{canAct ? ': PowerShell, inventory, agent update, reboot or move.' : '.'}
+          Tick computers to act on them together{canAct ? ': scripts (PowerShell or bash), inventory, agent update, reboot or move.' : '.'}
         </span>
         {scope && (
           <button className="button small secondary" disabled={!scope.ids.length} onClick={() => onSelect(scope.ids)}>
@@ -57,7 +57,7 @@ export function BulkActions({ selected, canAct, busy, groups, scope, onSelect, o
         <>
           <div className="bulk-actions" role="group" aria-label="Run on selected computers">
             <button className="button small primary" disabled={busy || tooMany} onClick={() => onRun('powershell')}>
-              <Terminal size={14} /> Run PowerShell
+              <Terminal size={14} /> Run script
             </button>
             <button className="button small secondary" disabled={busy || tooMany} onClick={() => onRun('inventory')}>
               <RefreshCw size={14} /> Refresh inventory

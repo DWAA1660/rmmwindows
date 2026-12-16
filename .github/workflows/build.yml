@@ -67,8 +67,32 @@ jobs:
         with:
           name: library-rmm-agent-win-x64
           path: artifacts/*.zip
+  agent-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v4
+        with: {dotnet-version: '10.0.x'}
+      - uses: actions/setup-node@v4
+        with: {node-version: '24'}
+      - name: Check Linux installer scripts
+        run: |
+          bash -n installer/linux/bootstrap.sh installer/linux/install.sh installer/linux/uninstall.sh
+          shellcheck -S warning installer/linux/*.sh
+      - name: Verify Linux agent (scripts, terminal, inventory, files, updater, JPEG, helper refusal)
+        run: dotnet run --project agent/LibraryRmm.Agent.csproj --configuration Release -- --self-test
+      - name: Build Linux agent package
+        run: |
+          stage="$RUNNER_TEMP/linux/library-rmm-agent"
+          dotnet publish agent/LibraryRmm.Agent.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o "$stage/agent"
+          cp installer/linux/install.sh installer/linux/uninstall.sh "$stage/"
+          node installer/package-agent.mjs "$stage" artifacts agent/LibraryRmm.Agent.csproj linux-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: library-rmm-agent-linux-x64
+          path: artifacts/*.tar.gz
   container:
-    needs: [server-web, agent]
+    needs: [server-web, agent, agent-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: read

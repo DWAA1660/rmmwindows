@@ -3906,3 +3906,7 @@ tbody tr:last-child td {
     display: none;
   }
 }
+
+.installer-platforms {
+  margin: 0 0 14px;
+}

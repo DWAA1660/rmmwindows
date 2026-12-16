@@ -194,7 +194,7 @@ export function EndpointsView({
           description={
             activeEndpoints.length
               ? 'No computers matched the active group, status, or search filter.'
-              : 'Create an enrollment token or run the agent installer on a Windows computer.'
+              : 'Run the agent installer on a Windows or Linux computer (Add endpoints).'
           }
           action={
             activeEndpoints.length ? (

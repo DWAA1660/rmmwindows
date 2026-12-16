@@ -70,6 +70,7 @@ import type {
   User,
   View,
 } from './types';
+import { platformOf, shellName } from './types';
 import {
   endpointDisplayName,
   formatBytes,
@@ -153,7 +154,7 @@ function Login({ onLogin }: { onLogin: (user: User) => void }) {
         <Brand />
         <div className="login-copy">
           <span className="eyebrow">PARK COUNTY LIBRARY SYSTEM</span>
-          <h1>Windows fleet management, built for reliability.</h1>
+          <h1>Windows and Linux fleet management, built for reliability.</h1>
           <p>
             Monitor workstations across Cody, Powell, and Meeteetse, dispatch at-most-once
             maintenance, and support patrons cleanly on restore-on-reboot desktops.
@@ -165,7 +166,7 @@ function Login({ onLogin }: { onLogin: (user: User) => void }) {
             </li>
             <li>
               <Terminal size={16} />
-              <span>Audited PowerShell, interactive shell, and file operations</span>
+              <span>Audited PowerShell and bash, interactive shell, and file operations</span>
             </li>
             <li>
               <Monitor size={16} />
@@ -492,8 +493,16 @@ function App() {
       notify('Select at least one endpoint first.');
       return;
     }
-    setCommand({ kind, ids, script: body, path: 'C:\\', chooseEndpoints });
+    setCommand({ kind, ids, script: body, path: defaultPathFor(ids), chooseEndpoints });
   };
+  /** "/" when every chosen computer runs Linux, otherwise the Windows system drive. */
+  const defaultPathFor = (ids: string[]) =>
+    ids.length && ids.every((id) => platformOf(endpoints.find((ep) => ep.id === id)) === 'linux') ? '/' : 'C:\\';
+  const commandPlatforms = command
+    ? [...new Set(command.ids.map((id) => platformOf(endpoints.find((ep) => ep.id === id))))]
+    : [];
+  const commandShell = shellName(commandPlatforms.length === 1 ? commandPlatforms[0] : 'windows');
+  const mixedScriptPlatforms = command?.kind === 'powershell' && commandPlatforms.length > 1;
 
   const pendingJoins = joinRequests.filter((row) => row.status === 'pending').length;
 
@@ -553,7 +562,7 @@ function App() {
     },
     software: {
       title: 'Software inventory',
-      subtitle: 'Installed Windows applications and versions reported across the fleet.',
+      subtitle: 'Installed applications and package versions reported across the fleet.',
     },
     network: {
       title: 'Network scanner',
@@ -581,7 +590,7 @@ function App() {
     },
     enrollment: {
       title: 'Add endpoints',
-      subtitle: 'Deploy the Windows agent and approve waiting workstations.',
+      subtitle: 'Deploy the Windows or Linux agent and approve waiting workstations.',
     },
     audit: {
       title: 'Audit log',
@@ -628,7 +637,7 @@ function App() {
           {
             id: 'action:powershell',
             kind: 'action' as const,
-            title: 'Run PowerShell on endpoints',
+            title: 'Run a script on endpoints (PowerShell or bash)',
             keywords: 'script command run',
           },
           {
@@ -872,7 +881,7 @@ function App() {
                         })
                       }
                     >
-                      <Terminal size={15} /> Run PowerShell
+                      <Terminal size={15} /> Run script
                     </button>
                   )}
                   <button
@@ -1146,7 +1155,7 @@ function App() {
               kind: 'powershell',
               ids: [ep.id],
               script: '',
-              path: 'C:\\',
+              path: defaultPathFor([ep.id]),
               chooseEndpoints: true,
             });
             setDetail(null);
@@ -1174,7 +1183,7 @@ function App() {
               ? 'Reboot endpoints'
               : command.kind === 'storage'
                 ? 'Explore storage'
-                : 'Run PowerShell'
+                : `Run ${commandShell}`
           }
           subtitle={
             command.ids.length
@@ -1189,6 +1198,10 @@ function App() {
               e.preventDefault();
               if (!command.ids.length) {
                 notify('Choose at least one endpoint.');
+                return;
+              }
+              if (mixedScriptPlatforms) {
+                notify('Choose only Windows or only Linux computers: one script cannot run as both PowerShell and bash.');
                 return;
               }
               void queueJobs(
@@ -1222,10 +1235,10 @@ function App() {
               <>
                 <div className="code-editor-header">
                   <span>
-                    <Terminal size={14} /> Windows PowerShell
+                    <Terminal size={14} /> {commandShell === 'Bash' ? 'Bash (Linux)' : 'Windows PowerShell'}
                   </span>
                   <span className="code-editor-meta">
-                    LocalSystem · Noninteractive ·
+                    {commandShell === 'Bash' ? 'root' : 'LocalSystem'} · Noninteractive ·
                     <label className="inline-timeout">
                       Timeout
                       <select
@@ -1246,19 +1259,36 @@ function App() {
                 </div>
                 <textarea
                   className="code-editor"
-                  aria-label="PowerShell script"
+                  aria-label={`${commandShell} script`}
                   spellCheck={false}
                   required
                   value={command.script}
                   onChange={(e) => setCommand({ ...command, script: e.target.value })}
-                  placeholder={'# Enter PowerShell commands\nGet-ComputerInfo | Format-List *'}
+                  placeholder={
+                    commandShell === 'Bash'
+                      ? '# Enter bash commands (a #! line picks another interpreter)\nhostnamectl; df -h'
+                      : '# Enter PowerShell commands\nGet-ComputerInfo | Format-List *'
+                  }
                 />
+                {mixedScriptPlatforms && (
+                  <div className="info-note compact warning" role="alert">
+                    <Terminal size={15} />
+                    <p>
+                      The selection mixes Windows and Linux computers. Scripts run as PowerShell on
+                      Windows and as bash on Linux, so choose one platform per run.
+                    </p>
+                  </div>
+                )}
                 <div className="info-note compact">
                   <Terminal size={15} />
                   <p>
                     Each job runs in a fresh process. Complete stdout/stderr is retained, paginated,
-                    and downloadable. Prefer <code>Format-List *</code> or{' '}
-                    <code>ConvertTo-Json -Depth 10</code> over truncated tables.
+                    and downloadable.{' '}
+                    {commandShell === 'Bash' ? (
+                      <>Commands must not wait for input; use <code>-y</code> flags (DEBIAN_FRONTEND is noninteractive).</>
+                    ) : (
+                      <>Prefer <code>Format-List *</code> or <code>ConvertTo-Json -Depth 10</code> over truncated tables.</>
+                    )}
                   </p>
                 </div>
               </>
@@ -1270,7 +1300,7 @@ function App() {
                 </span>
                 <h3>Restart selected endpoints?</h3>
                 <p>
-                  The agent schedules a 30-second Windows restart. This job executes at most once
+                  The agent schedules a 30-second restart (Windows or Linux). This job executes at most once
                   and is never replayed after reboot or restore rollback.
                 </p>
                 <div className="target-chips">
@@ -1577,6 +1607,7 @@ function App() {
           <FileExplorer
             endpoint={{
               id: explorer.id,
+              platform: platformOf(explorer),
               name: endpointDisplayName(explorer),
               online: endpoints.find((ep) => ep.id === explorer.id)?.online ?? explorer.online,
             }}
@@ -1629,7 +1660,7 @@ function App() {
 
       {bulkUpdate && canAct && (
         <Modal
-          title="Update Windows agents"
+          title="Update agents"
           subtitle={`${bulkUpdate.length} selected endpoint${bulkUpdate.length === 1 ? '' : 's'}`}
           wide
           onClose={() => setBulkUpdate(null)}

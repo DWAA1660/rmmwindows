@@ -294,7 +294,9 @@ export function RemoteSupport() {
     lastFrameState = useRef(0),
     framesDrawn = useRef(0);
   const [fps, setFps] = useState(0),
-    [secureDesktop, setSecureDesktop] = useState(false);
+    [secureDesktop, setSecureDesktop] = useState(false),
+    // Linux agents report secureAttention:false; Windows agents report true (older ones send no capabilities).
+    [noSecureAttention, setNoSecureAttention] = useState(false);
 
   // Phones and tablets: gestures, on-screen keyboard, local zoom.
   const [touchLayout, setTouchLayout] = useState(() => media(touchLayoutQuery));
@@ -682,6 +684,7 @@ export function RemoteSupport() {
               } else if (message.type === "capabilities") {
                 setSecureAttentionAvailable(message.secureAttention === true);
                 setSecureDesktop(message.secureDesktop === true);
+                setNoSecureAttention(message.secureAttention !== true);
               } else if (
                 message.type === "secureAttentionResult" &&
                 message.requestId === secureAttentionRequest.current &&
@@ -1728,7 +1731,9 @@ export function RemoteSupport() {
       <div className="rs-security-note" id="rs-security-limits">
         <LockKeyhole size={13} />
         <span>
-          {secureDesktop
+          {noSecureAttention
+            ? "Ctrl+Alt+Delete is not available on this computer (Linux has no secure attention sequence). Lock and sign-in screens are never shared: viewing pauses while the desktop is locked and resumes when the user unlocks it."
+            : secureDesktop
             ? "Ctrl+Alt+Delete, lock, sign-in and UAC screens are shown and controllable here, so you can sign in or unlock for the user. Windows policy must allow service-generated Ctrl+Alt+Delete; this app does not change it."
             : "Ctrl+Alt+Delete requests the Windows security screen. Viewing and control pause there until someone returns to the regular desktop (update the agent to 0.1.11 to see it). Windows policy must allow service-generated secure attention; this app does not change it."}
         </span>
@@ -2223,6 +2228,8 @@ export function RemoteSupport() {
         <span className="rs-footer-limit">
           {secureDesktop
             ? "No clipboard or file transfer"
+            : noSecureAttention
+            ? "No clipboard or file transfer · Lock and sign-in screens are not shared"
             : "No clipboard or file transfer · Protected Windows prompts cannot be controlled"}
         </span>
       </footer>

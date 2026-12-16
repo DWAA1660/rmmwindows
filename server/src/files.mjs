@@ -45,10 +45,18 @@ const LOCAL_PATH = /^[a-zA-Z]:\\/;
 const BAD_PATH_CHARS = /[\u0000-\u001f*?"<>|]/;
 const BAD_NAME_CHARS = /[\u0000-\u001f\\/:*?"<>|]/;
 const RESERVED = /^(con|prn|aux|nul|conin\$|conout\$|com[1-9]|lpt[1-9])$/i;
+// Linux paths: absolute, no control characters or ".." segments. The agent applies its own protected-folder rules.
+const POSIX_PATH = /^\/(?!(?:.*\/)?\.\.(?:\/|$))[^\u0000-\u001f\u007f]*$/;
+export const isPosixPath = text => typeof text === 'string' && POSIX_PATH.test(text);
 
-/** A single file/folder name: no separators, wildcards, reserved device names or trailing dot/space. */
-export function checkFileName(name, label, { fail, str }) {
+/** A single file/folder name: no separators, wildcards, reserved device names or trailing dot/space.
+ *  On Linux (posix) only "/", control characters, "." and ".." are invalid. */
+export function checkFileName(name, label, { fail, str, posix = false }) {
   const text = str(name, label, { max: 255 });
+  if (posix) {
+    if (/[\u0000-\u001f\u007f/]/.test(text) || text === '.' || text === '..') fail(400, `${label} cannot contain / or control characters, or be . or ..`);
+    return text;
+  }
   if (BAD_NAME_CHARS.test(text) || text === '.' || text === '..' || /[. ]$/.test(text) || RESERVED.test(text.split('.')[0].trimEnd()))
     fail(400, `${label} cannot contain \\ / : * ? " < > |, end with a dot or space, or be a reserved device name.`);
   return text;
@@ -59,14 +67,16 @@ export function validateFilesPayload(payload, { fail, str, resolveUpload }) {
   if (!FILE_ACTIONS.includes(action)) fail(400, `files action must be one of ${FILE_ACTIONS.join(', ')}.`);
   const path = (value, name) => {
     const text = str(value, name, { max: 4096 });
+    if (isPosixPath(text)) return text;
     if (!LOCAL_PATH.test(text) || BAD_PATH_CHARS.test(text) || text.indexOf(':', 2) >= 0 || text.includes('/'))
-      fail(400, `${name} must be an absolute local Windows path such as C:\\Users (no network paths or wildcards).`);
+      fail(400, `${name} must be an absolute local path such as C:\\Users (Windows) or /home (Linux); no network paths or wildcards.`);
     return text;
   };
   const paths = (value, name) => {
     if (!Array.isArray(value) || value.length < 1 || value.length > MAX_ITEMS) fail(400, `${name} must list 1 to ${MAX_ITEMS} paths.`);
     const list = value.map((item, index) => path(item, `${name}[${index}]`));
-    if (new Set(list.map(item => item.toLowerCase())).size !== list.length) fail(400, `${name} contains duplicates.`);
+    // Windows paths are case-insensitive; Linux paths are not.
+    if (new Set(list.map(item => isPosixPath(item) ? item : item.toLowerCase())).size !== list.length) fail(400, `${name} contains duplicates.`);
     return list;
   };
   const flag = (value, name) => {
@@ -82,7 +92,7 @@ export function validateFilesPayload(payload, { fail, str, resolveUpload }) {
     case 'delete': return { action, paths: paths(payload.paths, 'paths'), recursive: flag(payload.recursive, 'recursive') };
     case 'move':
     case 'copy': return { action, sources: paths(payload.sources, 'sources'), destinationDirectory: path(payload.destinationDirectory, 'destinationDirectory'), overwrite: flag(payload.overwrite, 'overwrite') };
-    case 'rename': return { action, path: path(payload.path, 'path'), newName: checkFileName(payload.newName, 'newName', { fail, str }) };
+    case 'rename': { const target = path(payload.path, 'path'); return { action, path: target, newName: checkFileName(payload.newName, 'newName', { fail, str, posix: isPosixPath(target) }) }; }
     case 'mkdir': return { action, path: path(payload.path, 'path') };
     case 'download': return { action, path: path(payload.path, 'path') };
     case 'upload': {

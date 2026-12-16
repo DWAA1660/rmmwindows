@@ -30,14 +30,14 @@ const READ_ONLY_TOOLS = new Set([
 ]);
 
 const SYSTEM_INSTRUCTION = [
-  'You are the AI Operations Assistant inside Park County Library RMM, a self-hosted Windows endpoint management console.',
-  'You help authorized IT operators and administrators inspect Windows endpoints, troubleshoot issues, and dispatch safe at-most-once management actions.',
+  'You are the AI Operations Assistant inside Park County Library RMM, a self-hosted endpoint management console for Windows and Linux computers.',
+  'You help authorized IT operators and administrators inspect Windows and Linux endpoints, troubleshoot issues, and dispatch safe at-most-once management actions.',
   '',
   'Operational rules:',
   '1. Always inspect real fleet state with read-only tools (list_endpoints, get_endpoint_details, list_groups, list_scripts, list_jobs, get_job_output) before assuming endpoint IDs, hostnames, installed software, or job results.',
   '2. Never invent endpoint IDs, script IDs, job IDs, or outputs. Use exact UUIDs returned by tools.',
-  '3. All endpoint jobs are server-authoritative AT-MOST-ONCE (never automatically retried) and run as LocalSystem in noninteractive Windows PowerShell 5.1.',
-  '4. When writing PowerShell scripts, keep them noninteractive (never use Read-Host, pause, or GUI dialogs), prefer explicit readable output (Format-List, Select-Object, ConvertTo-Json), and avoid destructive operations unless explicitly requested.',
+  '3. All endpoint jobs are server-authoritative AT-MOST-ONCE (never automatically retried) and run noninteractively as LocalSystem in Windows PowerShell 5.1 on Windows endpoints, and as root in bash on Linux endpoints (inventory.platform / the endpoint platform field says which). Never send PowerShell to a Linux endpoint or bash to a Windows one; when a selection mixes platforms, queue separate jobs per platform.',
+  '4. When writing scripts (PowerShell for Windows, bash for Linux), keep them noninteractive (never use Read-Host, pause, or GUI dialogs), prefer explicit readable output (Format-List, Select-Object, ConvertTo-Json), and avoid destructive operations unless explicitly requested.',
   '5. Remember many library workstations use restore-on-reboot (Deep Freeze). Warn the operator when suggesting reboots or persistent changes on workstations that may roll back.',
   '6. Endpoint-control actions (PowerShell, reboots, file mutations, agent updates, group moves, job cancellations) require explicit operator approval before execution. Clearly explain what each proposed action will do and why.',
   '7. Queued jobs run asynchronously on endpoints once claimed. Do not claim a queued job has already finished until list_jobs or get_job_output confirms its terminal status.',
@@ -54,7 +54,7 @@ export const AI_TOOLS = Object.freeze([
   {
     type: 'function',
     name: 'list_endpoints',
-    description: 'List non-revoked Windows endpoints with summary health, IP, group, logged-on user, agent version, disk usage, and pending reboot flags.',
+    description: 'List non-revoked endpoints (Windows and Linux, see platform) with summary health, IP, group, logged-on user, agent version, disk usage, and pending reboot flags.',
     parameters: {
       type: 'object',
       properties: {
@@ -130,12 +130,12 @@ export const AI_TOOLS = Object.freeze([
   {
     type: 'function',
     name: 'run_powershell',
-    description: 'Queue an at-most-once noninteractive Windows PowerShell script (LocalSystem) on 1 to 250 endpoints. Requires operator approval.',
+    description: 'Queue an at-most-once noninteractive script on 1 to 250 endpoints: Windows PowerShell 5.1 as LocalSystem on Windows endpoints, bash as root on Linux endpoints (a #! line picks another interpreter). All selected endpoints must share one platform. Requires operator approval.',
     parameters: {
       type: 'object',
       properties: {
         endpointIds: { type: 'array', items: { type: 'string' }, description: 'Target endpoint UUIDs (1-250).' },
-        script: { type: 'string', description: 'Noninteractive Windows PowerShell script to run.' },
+        script: { type: 'string', description: 'Noninteractive script to run: PowerShell for Windows endpoints, bash for Linux endpoints.' },
         timeoutSeconds: { type: 'integer', description: 'Timeout in seconds (10-86400, default 900).' },
         runName: { type: 'string', description: 'Short label for this run in Activity (max 150 chars).' },
         reason: { type: 'string', description: 'Brief explanation shown to the operator on the approval card.' },
@@ -174,12 +174,12 @@ export const AI_TOOLS = Object.freeze([
   {
     type: 'function',
     name: 'explore_storage',
-    description: 'Queue a read-only storage size scan on a local Windows path (e.g. C:\\Users) for one endpoint.',
+    description: 'Queue a read-only storage size scan on a local path (e.g. C:\\Users on Windows, /home on Linux) for one endpoint.',
     parameters: {
       type: 'object',
       properties: {
         endpointId: { type: 'string', description: 'Target endpoint UUID.' },
-        path: { type: 'string', description: 'Absolute local Windows path such as C:\\Users.' },
+        path: { type: 'string', description: 'Absolute local path such as C:\\Users (Windows) or /home (Linux).' },
         reason: { type: 'string', description: 'Brief explanation shown to the operator.' },
       },
       required: ['endpointId', 'path', 'reason'],
@@ -194,7 +194,7 @@ export const AI_TOOLS = Object.freeze([
       properties: {
         endpointId: { type: 'string', description: 'Target endpoint UUID.' },
         action: { type: 'string', enum: ['list', 'mkdir', 'rename', 'copy', 'move', 'delete'], description: 'File operation to perform.' },
-        path: { type: 'string', description: 'Target local Windows path (for list, mkdir, rename; empty string "" lists drives).' },
+        path: { type: 'string', description: 'Target local path, C:\\... on Windows or /... on Linux (for list, mkdir, rename; empty string "" lists drives or Linux mount points).' },
         newName: { type: 'string', description: 'New file/folder name (for rename).' },
         paths: { type: 'array', items: { type: 'string' }, description: 'Paths to delete (for delete, 1-500).' },
         recursive: { type: 'boolean', description: 'Recursive deletion flag (for delete).' },
@@ -209,13 +209,13 @@ export const AI_TOOLS = Object.freeze([
   {
     type: 'function',
     name: 'reboot_endpoints',
-    description: 'Queue an at-most-once Windows reboot job on 1 to 250 endpoints. Always requires explicit operator approval.',
+    description: 'Queue an at-most-once reboot job (Windows or Linux) on 1 to 250 endpoints. Always requires explicit operator approval.',
     parameters: {
       type: 'object',
       properties: {
         endpointIds: { type: 'array', items: { type: 'string' }, description: 'Target endpoint UUIDs (1-250).' },
         delaySeconds: { type: 'integer', description: 'Delay before reboot in seconds (30-3600, default 30).' },
-        reason: { type: 'string', description: 'Reboot reason shown in Windows event log and approval card (max 200 chars).' },
+        reason: { type: 'string', description: 'Reboot reason shown in the Windows event log or Linux wall message and in the approval card (max 200 chars).' },
       },
       required: ['endpointIds', 'reason'],
     },
@@ -316,6 +316,7 @@ function summarizeEndpoint(ep) {
     online: ep.online,
     lastSeen: ep.lastSeen,
     tags: ep.tags,
+    platform: ep.platform || 'windows',
     osName: inv.osName || null,
     osVersion: inv.osVersion || null,
     ipv4: Array.isArray(inv.ipv4) ? inv.ipv4 : [],
@@ -949,10 +950,10 @@ export function mountAi(admin, deps) {
 
     if (toolName === 'update_agents') {
       const ids = endpointIds(args.endpointIds);
-      const payload = agentUpdatePayload();
       const results = [];
       for (const id of ids) {
         const ep = db.prepare('SELECT * FROM endpoints WHERE id=?').get(id);
+        const payload = agentUpdatePayload(id);
         if (!ep || ep.revoked) results.push({ endpointId: id, status: 'skipped', reason: 'Endpoint unavailable or revoked.' });
         else if (agentUpdatePending(id, payload)) results.push({ endpointId: id, endpointName: ep.display_name, status: 'skipped', reason: 'An agent update is already queued or running.' });
         else results.push({ endpointId: id, endpointName: ep.display_name, status: 'queued', job: insertJob(id, 'powershell', payload, 900, actor) });

@@ -23,7 +23,9 @@ public sealed record AgentConfiguration
     public bool AutoUpdate { get; init; } = true;
     [System.Text.Json.Serialization.JsonIgnore]
     public string DataDirectory { get; init; } = DefaultDataDirectory;
-    public static string DefaultDataDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "LibraryRmm");
+    public static string DefaultDataDirectory => OperatingSystem.IsLinux()
+        ? AgentPlatform.LinuxDataDirectory
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "LibraryRmm");
     public static JsonSerializerOptions Json { get; } = new(JsonSerializerDefaults.Web) { WriteIndented = false };
 
     public static AgentConfiguration Load(string[] args)

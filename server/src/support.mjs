@@ -18,7 +18,7 @@ const attentionMessages = Object.freeze({
 // Fixed text for the device's pause reasons; anything else gets the generic sentence.
 const pauseMessages = Object.freeze({
   waiting_for_user: 'Someone signed in at the computer. Viewing resumes after the notice on their desktop is approved (or its countdown ends).',
-  desktop_unavailable: 'The computer’s screen is not available right now (it may be switching users or Windows sessions).',
+  desktop_unavailable: 'The computer’s screen is not available right now (it may be locked, switching users or Windows sessions).',
   selecting_display: 'Switching monitor',
   display_configuration_changed: 'The computer’s monitors changed.'
 });

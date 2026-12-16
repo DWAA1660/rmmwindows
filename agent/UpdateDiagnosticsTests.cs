@@ -57,8 +57,16 @@ internal static class UpdateDiagnosticsTests
             Assert(AgentUpdater.ErrorCode(new HttpRequestException(HttpRequestError.NameResolutionError,"secret-url"),"manifest")=="dns_error","DNS mapping failed.");
             Assert(AgentUpdater.ErrorCode(new HttpRequestException(HttpRequestError.SecureConnectionError,"secret-url"),"download")=="tls_error","TLS mapping failed.");
             Assert(AgentUpdater.ErrorCode(new TaskCanceledException("secret-url"),"download")=="request_timeout","Timeout mapping failed.");
-            var helper=AgentUpdater.BuildHelperScript(new StagedUpdate("9.0.0",Path.Combine(root,"staged'quote")),Path.Combine(root,"LibraryRmm"),config);
-            Assert(helper.Contains("update-result.json") && helper.Contains("[IO.File]::Replace") && helper.Contains("pipeline_stopped") && helper.Contains("staged''quote"),"Helper result or literal quoting contract failed.");
+            if(AgentPlatform.IsLinux)
+            {
+                var linuxHelper=LinuxUpdater.BuildHelperScript(new StagedUpdate("9.0.0",Path.Combine(root,"staged'quote")),"/opt/library-rmm",config);
+                Assert(linuxHelper.Contains("update-result.json") && linuxHelper.Contains("--update") && linuxHelper.Contains("staged'\\''quote") && linuxHelper.Contains("systemctl start library-rmm-agent.service"),"Linux helper result, restart or quoting contract failed.");
+            }
+            else
+            {
+                var helper=AgentUpdater.BuildHelperScript(new StagedUpdate("9.0.0",Path.Combine(root,"staged'quote")),Path.Combine(root,"LibraryRmm"),config);
+                Assert(helper.Contains("update-result.json") && helper.Contains("[IO.File]::Replace") && helper.Contains("pipeline_stopped") && helper.Contains("staged''quote"),"Helper result or literal quoting contract failed.");
+            }
             Write(httpConfig,"update-status.json",new {schemaVersion=1,phase="failed",stage="manifest",summary="secret-response",errorCode="secret-token",installedVersion="malicious",attempts=99,checkedAt=now});
             var sanitized=UpdateDiagnostics.Load(httpConfig);
             Assert(sanitized.InstalledVersion==AgentVersion.Value && sanitized.Attempts==3 && !JsonSerializer.Serialize(sanitized).Contains("secret-"),"Persisted untrusted diagnostics leaked.");
@@ -83,7 +91,7 @@ internal static class UpdateDiagnosticsTests
     private sealed class PackageHandler:HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct)=>Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK){Content=request.RequestUri!.AbsolutePath is "/api/agent-download" or "/api/agent/update-manifest"
-            ? JsonContent.Create(new AgentPackageManifest("9.0.0","win-x64",new string('b',64),4,AgentUpdater.DownloadPath),options:AgentConfiguration.Json)
+            ? JsonContent.Create(new AgentPackageManifest("9.0.0",AgentPlatform.Runtime,new string('b',64),4,AgentUpdater.DownloadPath),options:AgentConfiguration.Json)
             : new ByteArrayContent([1,2,3,4])});
     }
 }

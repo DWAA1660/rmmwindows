@@ -403,3 +403,38 @@ Each contributor owns separate paths; record shipped features, test commands/res
 - **Settings UI key management (schema v17):** Added `ai_settings` singleton table with AES-256-GCM encryption at rest (`<dirname(DATABASE_PATH)>/.ai-secret.key`, mode `0600`), admin-only `GET/PATCH /api/settings/ai` (with current-password confirmation on key changes and env fallback when cleared), **Settings → Gemini AI Operations** card (`web/src/AiSettings.tsx`), and an **Open Settings** shortcut in `AiAssistant.tsx`.
 - **Verification:** `server` `npm test` **69/69 pass** (including 6 AI tests in `server/test/ai.test.mjs` covering encrypted persistence across DB reopen, admin-only RBAC, password confirmation, and zero key leakage; plus repeatable v1→v17 migration in `accounts.test.mjs` and `support.test.mjs`); `web` `npm test` **57/57 pass** (4 new tests in `web/test/ai-model.test.mjs`); `web` `npm run build` (`tsc -b && vite build`) passes cleanly.
 - **Limitations / setup:** Local implementation only (not yet committed/deployed or exercised against a live `GEMINI_API_KEY`). Sign in as an administrator and paste your key in **Settings → Gemini AI Operations** (or set `GEMINI_API_KEY` in `.env`) to activate live Gemini calls.
+
+## 2026-12-15 — Linux endpoints: agent 0.2.0, installer and console (Claude)
+
+- **Agent 0.2.0** runs on Linux (x64/ARM64) as the root systemd service `library-rmm-agent`, self-contained (no .NET on endpoints). Linux support: bash jobs and reboot, persistent bash terminal, inventory, file explorer and storage with POSIX paths, startup self-update, and X11 remote support (engine + user-session GTK notice, consent/countdown/indicator, XTest control, multi-monitor, Ctrl+Alt+Shift+F12). The project now targets `net10.0` (was `net10.0-windows`), so **verify 0.2.0 on a Windows canary before fleet rollout**.
+- **Installer:** `installer/linux/bootstrap.sh` (served as `/install.sh`), `install.sh` and `uninstall.sh` inside the package. Missing OS packages are installed automatically with apt/dnf/yum/zypper/pacman. Enrollment config is written by `LibraryRmm.Agent --write-config` (token only via stdin). The packaging script and Dockerfile build `linux-x64` and `linux-arm64` packages; CI gained an `agent-linux` job.
+- **Server/web:** per-runtime downloads and `?runtime=`, inventory `platform`, per-platform update scripts and network scanners, POSIX file and storage paths, AI assistant tool text, Bash/PowerShell labels, Linux installer tab, Linux file-explorer paths.
+- **Verification on Linux Mint 22 (X11, two monitors):**
+  - Agent self-tests 38/38, including the published self-contained binary with .NET hidden. Desktop smoke test: both monitors, XTest, 1920×1200 keyframe in 212 ms.
+  - Server 73/73, including the new `server/test/linux.test.mjs`. Web tests 57/57 (+1 Linux path test), typecheck/lint and build pass.
+  - Live, against a loopback test server through the real console in a browser:
+    - Website bootstrap: download-only, and tamper detection (a changed archive refused before extraction).
+    - Real sudo install, then console approval of the join request.
+    - Inventory reported Linux Mint 22, kernel, user, IP, ext4/vfat/USB mounts and 3,297 packages.
+    - Bash job as root: live streaming, stderr, exit code 3 shown as failed with no retry.
+    - Terminal: state kept across commands and a reply to `read`.
+    - Files: mount list, create and delete in `/tmp`; a symlink download refused; `/etc/hostname` downloaded with an exact SHA-256 match. Storage scan of `/var/log`.
+    - Python network scan from the endpoint.
+    - Remote support: the GTK notice approved manually, live frames at 6–18 fps, XTest pointer move, monitor switch to HDMI-1, operator end, and the local emergency hotkey ending the session.
+    - Update from a console job through the systemd handoff (0.2.0→0.2.1, enrollment kept), and startup self-update (0.2.1→0.2.2, update status `current`).
+- **Bugs found live and fixed:**
+  - `ldconfig | grep -q` under `pipefail` misreported installed libraries. The same pattern in the bootstrap's archive checks could skip a check; both now use here-strings.
+  - One broken third-party apt source blocked dependency installation.
+  - Helper processes inherited `NOTIFY_SOCKET`.
+  - The installer panel showed the wrong token flag.
+- **Not exercised live:**
+  - Automatic package installation (every dependency was already present on the test machine).
+  - The remote-support countdown-expiry path (manual approval was used both times).
+  - Decline and close from the notice.
+  - Reboot jobs (not run on the user's machine).
+  - ARM64, Fedora, openSUSE and Arch.
+  - Wayland refusal on a real Wayland session.
+  - The console's own HTTPS `/install.sh` download inside "Update agent" (the loopback test server is HTTP; the same bootstrap was run from a console job instead).
+- Passwordless deployment: Action1's Linux agent runs scripts as root, so its Script Library can run the website installer unattended (documented in `installer/linux/README.md`, with an optional use-limited token through `LIBRARY_RMM_ENROLLMENT_TOKEN`). apt and zypper now wait up to 5 minutes for a package lock held by automatic updates. Not yet run through Action1.
+- The test agent was removed from the Mint machine with `uninstall.sh --remove-enrollment`; the service, `/opt/library-rmm` and `/var/lib/library-rmm` are gone.
+- Handoff: `docs/HANDOFF-LINUX.md`. Install instructions: `installer/linux/README.md`.
