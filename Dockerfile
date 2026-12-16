@@ -9,7 +9,8 @@ RUN dotnet publish --configuration Release --runtime win-x64 --self-contained tr
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS agent-build-linux
 WORKDIR /build/agent
 COPY agent/LibraryRmm.Agent.csproj ./
-RUN dotnet restore --runtime linux-x64 && dotnet restore --runtime linux-arm64
+# Restore both RIDs in one pass: separate restores overwrite project.assets.json, leaving only the last RID.
+RUN dotnet restore -p:RuntimeIdentifiers='"linux-x64;linux-arm64"'
 COPY agent/ ./
 RUN for rid in linux-x64 linux-arm64; do \
       dotnet publish --configuration Release --runtime $rid --self-contained true --no-restore -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true --output /publish/$rid/library-rmm-agent/agent || exit 1; \
