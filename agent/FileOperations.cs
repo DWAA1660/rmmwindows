@@ -38,7 +38,7 @@ public sealed class FileSafetyPolicy
         static string[] Normalize(IEnumerable<string> paths) => paths.Where(path => !string.IsNullOrWhiteSpace(path))
             .Select(path => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)))
             .SelectMany(path => new[] { path, RealOrNull(path) }).OfType<string>()
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            .Distinct(AgentPlatform.PathComparer).ToArray();
         static string? RealOrNull(string path)
         {
             try { return Directory.Exists(path) || File.Exists(path) ? NativePaths.FinalPath(path) : null; }
@@ -51,6 +51,17 @@ public sealed class FileSafetyPolicy
 
     public static FileSafetyPolicy ForAgent(string dataDirectory)
     {
+        if (OperatingSystem.IsLinux())
+        {
+            // Linux: the operating system trees (the Windows-folder equivalent) and the agent's own install and data
+            // trees cannot be changed; top-level folders such as /home and /var cannot be deleted or moved themselves.
+            var linuxData = new[] { dataDirectory, AgentPlatform.LinuxDataDirectory };
+            return new FileSafetyPolicy(
+                protectedTrees: ["/proc", "/sys", "/dev", "/run", "/boot", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/snap",
+                    AgentPlatform.LinuxInstallDirectory, AppContext.BaseDirectory, .. linuxData],
+                protectedRoots: ["/home", "/root", "/var", "/opt", "/srv", "/tmp", "/mnt", "/media", "/var/lib", "/var/log"],
+                secretTrees: linuxData);
+        }
         static string Folder(Environment.SpecialFolder folder) => Environment.GetFolderPath(folder);
         var programFiles = Folder(Environment.SpecialFolder.ProgramFiles);
         var programData = Folder(Environment.SpecialFolder.CommonApplicationData);
@@ -64,15 +75,16 @@ public sealed class FileSafetyPolicy
             secretTrees: agentData);
     }
 
-    private static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
-    private static bool Inside(string path, string tree) => Same(path, tree) || path.StartsWith(tree + "\\", StringComparison.OrdinalIgnoreCase);
+    private static bool Same(string a, string b) => string.Equals(a, b, AgentPlatform.PathComparison);
+    private static bool Inside(string path, string tree) => Same(path, tree) ||
+        path.StartsWith(tree.EndsWith(Path.DirectorySeparatorChar) ? tree : tree + Path.DirectorySeparatorChar, AgentPlatform.PathComparison);
 
     /// <summary>Throws when <paramref name="path"/> (already validated and absolute) may not be changed.</summary>
     public void EnsureMutable(string path)
     {
         var target = Path.TrimEndingDirectorySeparator(path);
         if (Path.GetPathRoot(path) is { } root && Same(Path.TrimEndingDirectorySeparator(root), target))
-            throw new UnauthorizedAccessException("Drive roots cannot be changed remotely.");
+            throw new UnauthorizedAccessException(OperatingSystem.IsLinux() ? "The root folder (/) cannot be changed remotely." : "Drive roots cannot be changed remotely.");
         foreach (var tree in protectedTrees)
         {
             if (Inside(target, tree)) throw new UnauthorizedAccessException($"{tree} is protected; files there cannot be changed remotely.");
@@ -176,6 +188,14 @@ public static class FileOperations
     {
         if (string.IsNullOrWhiteSpace(path) || path.Length > 4096 || path.Contains('\0'))
             throw new ArgumentException("A path is required.");
+        if (OperatingSystem.IsLinux())
+        {
+            // Absolute POSIX path; ".." and "." components are normalized away before any policy check.
+            if (!path.StartsWith('/') || path.Any(char.IsControl))
+                throw new ArgumentException($"Only absolute local paths such as /home are supported: {path}");
+            var full = Path.GetFullPath(path);
+            return full.Length > 1 ? Path.TrimEndingDirectorySeparator(full) : full;
+        }
         if (path.StartsWith('\\') || path.StartsWith('/') || path.Length < 3 || !char.IsAsciiLetter(path[0]) || path[1] != ':' || (path[2] != '\\' && path[2] != '/'))
             throw new ArgumentException($"Only absolute local drive paths such as C:\\Users are supported (not network or device paths): {path}");
         if (path.IndexOfAny(['*', '?', '"', '<', '>', '|']) >= 0 || path.IndexOf(':', 2) >= 0 || path.Any(char.IsControl))
@@ -192,6 +212,12 @@ public static class FileOperations
 
     internal static string ValidateName(string name)
     {
+        if (OperatingSystem.IsLinux())
+        {
+            if (string.IsNullOrWhiteSpace(name) || name.Length > 255 || name is "." or ".." || name.Contains('/') || name.Any(char.IsControl))
+                throw new ArgumentException("Names cannot be empty, \".\" or \"..\", or contain / or control characters.");
+            return name;
+        }
         if (string.IsNullOrWhiteSpace(name) || name.Length > 255 || name is "." or ".." || name.EndsWith('.') || name.EndsWith(' ') ||
             name.IndexOfAny(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) >= 0 || name.Any(char.IsControl))
             throw new ArgumentException("Names cannot be empty, end with a dot or space, or contain \\ / : * ? \" < > |.");
@@ -228,6 +254,23 @@ public static class FileOperations
 
     private static FileJobOutcome List(string path, CancellationToken ct)
     {
+        if (string.IsNullOrEmpty(path) && OperatingSystem.IsLinux())
+        {
+            // "This PC" on Linux: the root folder plus every mounted local file system (no pseudo or image file systems).
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var mounts = LinuxInventory.Mounts().Where(mount => mount.MountPoint == "/" ||
+                    (mount.Device.StartsWith("/dev/", StringComparison.Ordinal) && !mount.Device.StartsWith("/dev/loop", StringComparison.Ordinal) && !LinuxInventory.VirtualFileSystems.Contains(mount.Type)))
+                .Where(mount => seen.Add(mount.MountPoint)).OrderBy(mount => mount.MountPoint, StringComparer.Ordinal).Take(64).Select(mount =>
+            {
+                long? total = null, free = null; var ready = true;
+                try { var drive = new DriveInfo(mount.MountPoint); total = drive.TotalSize; free = drive.AvailableFreeSpace; }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException) { ready = false; }
+                var type = mount.MountPoint.StartsWith("/media/", StringComparison.Ordinal) || mount.MountPoint.StartsWith("/run/media/", StringComparison.Ordinal) ? "Removable" : "Fixed";
+                return new { name = mount.MountPoint, label = mount.Device, type, format = mount.Type, ready, totalBytes = total, freeBytes = free };
+            }).ToArray();
+            var listing = JsonSerializer.Serialize(new { action = "list", ok = true, path = "", drives = mounts }, AgentConfiguration.Json);
+            return new(listing, "succeeded", 0, $"Listed {mounts.Length} file system(s).");
+        }
         if (string.IsNullOrEmpty(path))
         {
             var drives = DriveInfo.GetDrives().Select(drive =>
@@ -276,7 +319,7 @@ public static class FileOperations
     private static List<ItemResult> Batch(IEnumerable<string> paths, CancellationToken ct, Func<string, ItemResult> action)
     {
         var results = new List<ItemResult>();
-        foreach (var path in paths.Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (var path in paths.Distinct(AgentPlatform.PathComparer))
         {
             ct.ThrowIfCancellationRequested();
             try { results.Add(action(path)); }
@@ -374,9 +417,31 @@ public static class FileOperations
         return Mutation(action, results);
     }
 
-    private static string ParentOf(string absolute) => Path.GetDirectoryName(absolute) ?? throw new IOException("A drive root has no parent folder.");
+    private static string ParentOf(string absolute) => Path.GetDirectoryName(absolute) ?? throw new IOException(OperatingSystem.IsLinux() ? "The root folder has no parent folder." : "A drive root has no parent folder.");
     private static bool IsSameOrInside(string path, string folder) =>
-        string.Equals(path, folder, StringComparison.OrdinalIgnoreCase) || path.StartsWith(Path.TrimEndingDirectorySeparator(folder) + "\\", StringComparison.OrdinalIgnoreCase);
+        string.Equals(path, folder, AgentPlatform.PathComparison) || path.StartsWith(Path.TrimEndingDirectorySeparator(folder) + Path.DirectorySeparatorChar, AgentPlatform.PathComparison);
+    /// <summary>Whether a whole drive (Windows) or the root folder (Linux) was named.</summary>
+    private static bool IsVolumeRoot(string absolute) => OperatingSystem.IsLinux()
+        ? absolute == "/"
+        : Path.GetPathRoot(absolute) is { } root && string.Equals(root, absolute, StringComparison.OrdinalIgnoreCase);
+    /// <summary>Same drive (Windows) or same mounted file system (Linux), where a folder can be renamed in place.</summary>
+    private static bool SameVolume(string a, string b) => OperatingSystem.IsLinux()
+        ? string.Equals(MountPointOf(a), MountPointOf(b), StringComparison.Ordinal)
+        : string.Equals(Path.GetPathRoot(a), Path.GetPathRoot(b), StringComparison.OrdinalIgnoreCase);
+    /// <summary>Linux: the mount point holding <paramref name="path"/> (longest matching mount of its real location).</summary>
+    internal static string MountPointOf(string path)
+    {
+        var real = path;
+        for (var current = path; ; current = Path.GetDirectoryName(current) ?? "/")
+        {
+            if (Directory.Exists(current) || File.Exists(current)) { real = NativePaths.FinalPath(current); break; }
+            if (current == "/") { real = "/"; break; }
+        }
+        return LinuxInventory.Mounts().Select(mount => mount.MountPoint)
+            .Where(point => point == "/" || real == point || real.StartsWith(point + "/", StringComparison.Ordinal))
+            .OrderByDescending(point => point.Length).FirstOrDefault() ?? "/";
+    }
+    private static DriveInfo VolumeOf(string folder) => new(OperatingSystem.IsLinux() ? MountPointOf(folder) : Path.GetPathRoot(folder)!);
 
     private static ItemResult Move(string source, string destinationDirectory, bool overwrite, FileSafetyPolicy policy, CancellationToken ct)
     {
@@ -384,7 +449,7 @@ public static class FileOperations
         policy.EnsureMutable(absolute);
         var info = Existing(absolute) ?? throw new FileNotFoundException($"Not found: {absolute}");
         var target = Path.Combine(destinationDirectory, info.Name);
-        if (string.Equals(ParentOf(absolute), Path.TrimEndingDirectorySeparator(destinationDirectory), StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(ParentOf(absolute), Path.TrimEndingDirectorySeparator(destinationDirectory), AgentPlatform.PathComparison))
             return new ItemResult(absolute, true, Target: target, Note: "Already in this folder; nothing was changed.");
         if (info is DirectoryInfo && IsSameOrInside(destinationDirectory, absolute))
             throw new IOException($"Cannot move {absolute} into itself.");
@@ -396,7 +461,7 @@ public static class FileOperations
         }
         if (info is DirectoryInfo directory)
         {
-            var sameVolume = string.Equals(Path.GetPathRoot(absolute), Path.GetPathRoot(target), StringComparison.OrdinalIgnoreCase);
+            var sameVolume = SameVolume(absolute, destinationDirectory);
             if (sameVolume || IsLink(directory)) { Directory.Move(absolute, target); return new ItemResult(absolute, true, Target: target); }
             // Different drive: copy everything, then delete the source only if the copy was complete.
             var copyErrors = new List<string>(); var skipped = new List<string>();
@@ -419,11 +484,11 @@ public static class FileOperations
         policy.EnsureReadable(absolute);
         var info = Existing(absolute) ?? throw new FileNotFoundException($"Not found: {absolute}");
         if (IsLink(info)) throw new IOException($"{absolute} is a link (symbolic link or junction); links are never followed when copying.");
-        if (info is DirectoryInfo && (Path.GetPathRoot(absolute) is { } root && string.Equals(root, absolute, StringComparison.OrdinalIgnoreCase)))
-            throw new UnauthorizedAccessException("A whole drive cannot be copied.");
+        if (info is DirectoryInfo && IsVolumeRoot(absolute))
+            throw new UnauthorizedAccessException(OperatingSystem.IsLinux() ? "The whole root folder cannot be copied." : "A whole drive cannot be copied.");
         var target = Path.Combine(destinationDirectory, info.Name);
         string? note = null;
-        if (string.Equals(target, absolute, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(target, absolute, AgentPlatform.PathComparison))
         {
             // Pasting into the same folder makes "name - Copy", like Explorer.
             target = UniqueCopyName(destinationDirectory, info);
@@ -495,7 +560,7 @@ public static class FileOperations
         var target = Path.Combine(ParentOf(absolute), name);
         policy.EnsureMutable(target);
         if (string.Equals(target, absolute, StringComparison.Ordinal)) return new ItemResult(absolute, true, Target: target, Note: "The name did not change.");
-        var caseOnly = string.Equals(target, absolute, StringComparison.OrdinalIgnoreCase);
+        var caseOnly = OperatingSystem.IsWindows() && string.Equals(target, absolute, StringComparison.OrdinalIgnoreCase);
         if (!caseOnly && Existing(target) is not null) throw new IOException($"{target} already exists.");
         void MoveEntry(string from, string to)
         {
@@ -544,7 +609,7 @@ public static class FileOperations
 
     private static void EnsureFreeSpace(string folder, long bytes, string purpose)
     {
-        var drive = new DriveInfo(Path.GetPathRoot(folder)!);
+        var drive = VolumeOf(folder);
         var needed = bytes + StagingReserveBytes;
         if (drive.AvailableFreeSpace < needed)
             throw new IOException($"Not enough free space on {drive.Name} to {purpose}: {drive.AvailableFreeSpace:N0} bytes free, {needed:N0} needed (including a {StagingReserveBytes / (1024 * 1024)} MiB safety margin). Nothing was written.");
@@ -732,18 +797,21 @@ public static class FileOperations
     /// <summary>The absolute path an entry would be written to; refuses anything that is not a plain relative path inside the destination.</summary>
     internal static string EntryTarget(string destination, string entryName)
     {
-        var relative = entryName.Replace('/', '\\').TrimEnd('\\');
+        // Zip entries use "/" (some Windows tools write "\\"); both separate folders on every platform.
+        var separator = Path.DirectorySeparatorChar;
+        var relative = entryName.Replace('\\', '/').TrimEnd('/');
         if (relative.Length == 0) throw new ArgumentException("The entry has no name.");
-        if (relative.StartsWith('\\') || relative.Contains(':') || Path.IsPathRooted(relative))
+        if (relative.StartsWith('/') || relative.Contains(':') || Path.IsPathRooted(relative))
             throw new ArgumentException("The entry uses an absolute path, drive letter or stream name; it was not extracted.");
-        foreach (var segment in relative.Split('\\'))
+        var segments = relative.Split('/');
+        foreach (var segment in segments)
         {
             if (segment is "" or "." or "..") throw new ArgumentException("The entry tries to leave the destination folder (\"..\" or an empty folder name); it was not extracted.");
             ValidateName(segment);
         }
-        var prefix = destination.EndsWith('\\') ? destination : destination + "\\";
-        var target = Path.GetFullPath(Path.Combine(destination, relative));
-        if (!target.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("The entry would be written outside the destination folder; it was not extracted.");
+        var prefix = destination.EndsWith(separator) ? destination : destination + separator;
+        var target = Path.GetFullPath(Path.Combine([destination, .. segments]));
+        if (!target.StartsWith(prefix, AgentPlatform.PathComparison)) throw new ArgumentException("The entry would be written outside the destination folder; it was not extracted.");
         return target;
     }
 
@@ -751,10 +819,10 @@ public static class FileOperations
     private static void EnsureFolderChain(string destination, string folder, FileSafetyPolicy policy)
     {
         policy.EnsureWritableDestination(folder);
-        var prefix = destination.EndsWith('\\') ? destination : destination + "\\";
-        if (!folder.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return; // the destination itself
+        var prefix = destination.EndsWith(Path.DirectorySeparatorChar) ? destination : destination + Path.DirectorySeparatorChar;
+        if (!folder.StartsWith(prefix, AgentPlatform.PathComparison)) return; // the destination itself
         var current = destination;
-        foreach (var segment in folder[prefix.Length..].Split('\\', StringSplitOptions.RemoveEmptyEntries))
+        foreach (var segment in folder[prefix.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
         {
             current = Path.Combine(current, segment);
             var info = Existing(current);
@@ -829,8 +897,8 @@ public static class FileOperations
     {
         var root = new DirectoryInfo(folder);
         if (IsLink(root)) throw new IOException($"{folder} is a link (symbolic link or junction); links are never followed for downloads.");
-        if (Path.GetPathRoot(folder) is { } driveRoot && string.Equals(driveRoot, folder, StringComparison.OrdinalIgnoreCase))
-            throw new UnauthorizedAccessException("A whole drive cannot be downloaded; open it and download individual folders.");
+        if (IsVolumeRoot(folder))
+            throw new UnauthorizedAccessException(OperatingSystem.IsLinux() ? "The whole root folder cannot be downloaded; open it and download individual folders." : "A whole drive cannot be downloaded; open it and download individual folders.");
         var staging = Path.TrimEndingDirectorySeparator(Path.GetFullPath(stagingDirectory ?? Path.Combine(Path.GetTempPath(), "LibraryRmm-download-staging")));
         if (IsSameOrInside(folder, staging)) throw new UnauthorizedAccessException("The agent's temporary download folder cannot be downloaded.");
 
@@ -843,7 +911,7 @@ public static class FileOperations
 
         Directory.CreateDirectory(staging);
         RemoveStaleStagingFiles(staging);
-        var drive = new DriveInfo(Path.GetPathRoot(staging)!);
+        var drive = VolumeOf(staging);
         var needed = Math.Min(sourceBytes, MaxDownloadBytes) + StagingReserveBytes;
         if (drive.AvailableFreeSpace < needed)
             throw new IOException($"Not enough free space on {drive.Name} to build the zip: {drive.AvailableFreeSpace:N0} bytes free, {needed:N0} needed (the zip plus a {StagingReserveBytes / (1024 * 1024)} MiB safety margin). Nothing was sent.");
@@ -885,7 +953,7 @@ public static class FileOperations
             var (directory, entryName) = pending.Pop();
             items.Add(new ArchiveItem(directory.FullName, entryName, true, directory.LastWriteTime));
             FileSystemInfo[] children;
-            try { children = directory.EnumerateFileSystemInfos("*", options).OrderBy(child => child.Name, StringComparer.OrdinalIgnoreCase).ToArray(); }
+            try { children = directory.EnumerateFileSystemInfos("*", options).OrderBy(child => child.Name, AgentPlatform.PathComparer).ToArray(); }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
             {
                 skipped.Add(new SkippedItem(directory.FullName, $"Folder contents could not be read: {exception.Message}"));
@@ -1019,6 +1087,11 @@ internal static class NativePaths
     /// <summary>The final local path (X:\...) of an existing file or folder. Network and drive-letterless targets are refused.</summary>
     public static string FinalPath(string path)
     {
+        if (OperatingSystem.IsLinux())
+        {
+            var real = LinuxNative.RealPath(path);
+            return real.Length > 1 ? Path.TrimEndingDirectorySeparator(real) : real;
+        }
         // No access rights requested: only the identity of the object is queried, never its contents.
         using var handle = CreateFileW(path, 0, ShareAll, IntPtr.Zero, OpenExisting, BackupSemantics, IntPtr.Zero);
         if (handle.IsInvalid) throw new IOException($"{path} could not be opened to check where it really leads (Windows error {Marshal.GetLastWin32Error()}).");

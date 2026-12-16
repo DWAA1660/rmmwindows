@@ -42,7 +42,7 @@ export function EndpointTable({
             <th>Status</th>
             <th>IPv4</th>
             {!compact && <th>Directory / Group</th>}
-            <th>Disk (C:)</th>
+            <th>System disk</th>
             <th>Last seen</th>
             <th className="col-action" />
           </tr>
@@ -85,7 +85,7 @@ export function EndpointTable({
                         {endpointDisplayName(ep)}
                       </button>
                       <small>
-                        {ep.inventory?.osName || 'Windows · Awaiting inventory'}
+                        {ep.inventory?.osName || 'Awaiting inventory'}
                         {ep.inventory?.loggedOnUser ? ` · ${ep.inventory.loggedOnUser}` : ''}
                       </small>
                     </div>
@@ -99,7 +99,7 @@ export function EndpointTable({
                         className="reboot-flag"
                         title={
                           (ep.inventory.pendingRebootReasons || []).join('\n') ||
-                          'Windows reports a pending restart'
+                          'The computer reports a pending restart'
                         }
                       >
                         Reboot pending

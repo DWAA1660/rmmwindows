@@ -18,7 +18,7 @@ public static class StorageExplorer
         {
             ct.ThrowIfCancellationRequested();
             if (entries.Count >= 5000 || !budget.Take()) { partial = true; break; }
-            var skipped = (entry.Attributes & FileAttributes.ReparsePoint) != 0;
+            var skipped = (entry.Attributes & FileAttributes.ReparsePoint) != 0 || IsVirtual(entry);
             var isDirectory = (entry.Attributes & FileAttributes.Directory) != 0;
             long? size = null;
             var childErrors = new List<string>();
@@ -43,13 +43,29 @@ public static class StorageExplorer
         {
             path = absolute, entries, partial = partial || budget.Exhausted, scannedEntries = budget.Visited,
             limitEntries = 200_000, maxRootEntries = 5000, maxDepth = 64,
-            note = "Logical sizes; hard-linked files may be counted more than once. Reparse points and junctions are skipped. Access-denied paths are reported. No file contents are read.",
+            note = OperatingSystem.IsLinux()
+                ? "Logical sizes; hard-linked files may be counted more than once. Symbolic links and /proc, /sys, /dev and /run are skipped. Access-denied paths are reported. No file contents are read."
+                : "Logical sizes; hard-linked files may be counted more than once. Reparse points and junctions are skipped. Access-denied paths are reported. No file contents are read.",
             errors
         }, AgentConfiguration.Json));
     }
 
     internal static string ValidateLocalPath(string path)
     {
+        if (OperatingSystem.IsLinux())
+        {
+            if (string.IsNullOrWhiteSpace(path) || path.Length > 4096 || !path.StartsWith('/') || path.Any(char.IsControl))
+                throw new ArgumentException("Storage path must be an absolute local path, such as /home.");
+            var full = Path.GetFullPath(path);
+            full = full.Length > 1 ? Path.TrimEndingDirectorySeparator(full) : full;
+            foreach (var root in VirtualRoots)
+                if (full == root || full.StartsWith(root + "/", StringComparison.Ordinal))
+                    throw new ArgumentException($"{root} is a virtual file system, not storage.");
+            for (var ancestor = new DirectoryInfo(full); ancestor is not null; ancestor = ancestor.Parent)
+                if (ancestor.Exists && (ancestor.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new ArgumentException("Storage path must not traverse a symbolic link.");
+            return full;
+        }
         if (string.IsNullOrWhiteSpace(path) || path.Length > 4096 || path.StartsWith("\\", StringComparison.Ordinal) || !Path.IsPathFullyQualified(path))
             throw new ArgumentException("Storage path must be an absolute local drive path, such as C:\\.");
         var absolute = Path.GetFullPath(path);
@@ -66,6 +82,10 @@ public static class StorageExplorer
         return absolute;
     }
 
+    /// <summary>Linux kernel and runtime trees whose "sizes" are not disk usage; skipped when measuring.</summary>
+    internal static readonly string[] VirtualRoots = ["/proc", "/sys", "/dev", "/run"];
+    private static bool IsVirtual(FileSystemInfo entry) => OperatingSystem.IsLinux() && VirtualRoots.Contains(entry.FullName, StringComparer.Ordinal);
+
     private static long Measure(DirectoryInfo directory, TraversalBudget budget, List<string> errors, int depth, CancellationToken ct, out bool partial)
     {
         partial = false;
@@ -79,7 +99,7 @@ public static class StorageExplorer
                 if (!budget.Take()) { partial = true; break; }
                 try
                 {
-                    if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                    if ((entry.Attributes & FileAttributes.ReparsePoint) != 0 || IsVirtual(entry)) continue;
                     if (entry is DirectoryInfo child)
                     {
                         bytes += Measure(child, budget, errors, depth + 1, ct, out var childPartial);

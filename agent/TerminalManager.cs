@@ -6,9 +6,9 @@ namespace LibraryRmm.Agent;
 /// previous runspace after restart or rollback; output still uses durable ordinary job journals.</summary>
 public sealed class TerminalManager(AgentConfiguration configuration, AgentApi api) : IDisposable
 {
-    private sealed class Entry(TerminalShell shell, string jobId)
+    private sealed class Entry(ITerminalShell shell, string jobId)
     {
-        public TerminalShell Shell { get; } = shell;
+        public ITerminalShell Shell { get; } = shell;
         public string LastJob { get; set; } = jobId;
         public bool Executing { get; set; }
     }
@@ -48,7 +48,10 @@ public sealed class TerminalManager(AgentConfiguration configuration, AgentApi a
             if (previouslyEnded) throw new IOException("This terminal ended; open a new terminal. Its state cannot be restored.");
             if (entry is null)
             {
-                var shell = await TerminalShell.StartAsync(Path.Combine(configuration.DataDirectory, "terminals", sessionId!), serviceStopping);
+                var directory = Path.Combine(configuration.DataDirectory, "terminals", sessionId!);
+                ITerminalShell shell = OperatingSystem.IsLinux()
+                    ? await LinuxTerminalShell.StartAsync(directory, serviceStopping)
+                    : await TerminalShell.StartAsync(directory, serviceStopping);
                 entry = new Entry(shell, job.Id);
                 lock (sync)
                 {
@@ -91,7 +94,7 @@ public sealed class TerminalManager(AgentConfiguration configuration, AgentApi a
             }
         }
     }
-    private async Task PumpInputAsync(TerminalShell shell, string sessionId, string jobId, CancellationToken ct)
+    private async Task PumpInputAsync(ITerminalShell shell, string sessionId, string jobId, CancellationToken ct)
     {
         try
         {

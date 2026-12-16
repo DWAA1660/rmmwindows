@@ -4,7 +4,7 @@ import {
   HardDrive, Link2, Loader2, Monitor, PackageOpen, Pencil, RefreshCw, Scissors, Trash2, TriangleAlert, Upload, X,
 } from 'lucide-react';
 import {
-  joinPath, parentPath, crumbs, typeLabel, formatBytes, downloadErrorText, leftOutItems, agentErrorText, isZip, extractDestination,
+  joinPath, parentPath, crumbs, rootLabel, typeLabel, formatBytes, downloadErrorText, leftOutItems, agentErrorText, isZip, extractDestination,
   uploadNameProblem, MAX_UPLOAD_BYTES, type DownloadResult,
 } from './fileExplorerModel';
 
@@ -59,7 +59,7 @@ const failureText = (job: JobInfo, fallback: string) =>
   job.status === 'interrupted' ? `The computer could not finish this request: ${job.summary || 'interrupted'}. It will not be retried automatically.` : job.summary || fallback;
 
 export function FileExplorer({ endpoint, request, canWrite }: {
-  endpoint: { id: string; name: string; online: boolean }; request: Request; canWrite: boolean;
+  endpoint: { id: string; name: string; online: boolean; platform?: 'windows' | 'linux' }; request: Request; canWrite: boolean;
 }) {
   const cache = useRef(new Map<string, Listing>());
   const navToken = useRef(0);
@@ -88,6 +88,8 @@ export function FileExplorer({ endpoint, request, canWrite }: {
   const [now, setNow] = useState(Date.now());
   const busy = opActivity !== null;
   const currentPath = listing?.path ?? '';
+  const platform = endpoint.platform ?? 'windows';
+  const top = rootLabel(platform);
 
   // Tick for "waiting for the computer" messages.
   useEffect(() => {
@@ -115,7 +117,7 @@ export function FileExplorer({ endpoint, request, canWrite }: {
     if (!keepMessages) { setError(''); setNotice(''); setFailures(null); }
     const cached = cache.current.get(target);
     if (cached) show(cached);
-    setNavActivity({ label: cached ? `Refreshing ${target || 'This PC'}` : `Opening ${target || 'This PC'}`, since: Date.now() });
+    setNavActivity({ label: cached ? `Refreshing ${target || top}` : `Opening ${target || top}`, since: Date.now() });
     try {
       const { job, result } = await runJob<{ ok: boolean; error?: string; path: string; entries?: FileEntry[]; drives?: Drive[]; truncated?: boolean }>(
         request, endpoint.id, 'files', { action: 'list', path: target }, 120,
@@ -423,7 +425,7 @@ export function FileExplorer({ endpoint, request, canWrite }: {
           <RefreshCw size={15} className={loadingPath === currentPath && navActivity ? 'spin' : ''} />
         </button>
         <nav className="fx-crumbs" aria-label="Folder path">
-          {crumbs(currentPath).map((crumb, index, all) => (
+          {crumbs(currentPath, platform).map((crumb, index, all) => (
             <span key={crumb.path || 'pc'} className="fx-crumb">
               {index > 0 && <ChevronRight size={12} aria-hidden />}
               <button className={index === all.length - 1 ? 'current' : ''} onClick={() => void open(crumb.path)}>
@@ -434,7 +436,7 @@ export function FileExplorer({ endpoint, request, canWrite }: {
           ))}
         </nav>
         <form className="fx-path" onSubmit={event => { event.preventDefault(); const value = pathInput.trim(); void open(/^[a-z]:$/i.test(value) ? value + '\\' : value); }}>
-          <input aria-label="Folder path" value={pathInput} placeholder="C:\Users" onChange={event => setPathInput(event.target.value)} spellCheck={false} />
+          <input aria-label="Folder path" value={pathInput} placeholder={platform === 'linux' ? '/home' : 'C:\\Users'} onChange={event => setPathInput(event.target.value)} spellCheck={false} />
         </form>
       </div>
 
@@ -514,7 +516,7 @@ export function FileExplorer({ endpoint, request, canWrite }: {
           ) : dialog.kind === 'delete' ? (
             <>
               <strong>Permanently delete {selectedEntries.length} item(s) from {endpoint.name}?</strong>
-              <p>Files are removed from the disk, not moved to the Recycle Bin. This cannot be undone.</p>
+              <p>Files are removed from the disk, not moved to the {platform === 'linux' ? 'trash' : 'Recycle Bin'}. This cannot be undone.</p>
               <ul className="fx-delete-list">
                 {selectedEntries.slice(0, 100).map(entry => <li key={entry.path}>{entry.type === 'directory' ? <Folder size={13} /> : <File size={13} />} {entry.path}</li>)}
                 {selectedEntries.length > 100 && <li>…and {selectedEntries.length - 100} more</li>}
@@ -558,7 +560,7 @@ export function FileExplorer({ endpoint, request, canWrite }: {
               </button>
             );
           })}
-          {!listing.drives.length && <p className="muted">No drives reported.</p>}
+          {!listing.drives.length && <p className="muted">{platform === 'linux' ? 'No mounted file systems reported.' : 'No drives reported.'}</p>}
         </div>
       ) : (
         <>
@@ -613,7 +615,7 @@ export function FileExplorer({ endpoint, request, canWrite }: {
           )}
           <div className="fx-footer">
             <span>{entries.length.toLocaleString()} item(s){selected.size ? ` · ${selected.size} selected` : ''}{!showHidden && hiddenCount ? ` · ${hiddenCount} hidden` : ''}</span>
-            {listing.truncated && <span className="text-amber">Showing the first {listing.entries.length.toLocaleString()} entries; this folder has more. Use PowerShell for the rest.</span>}
+            {listing.truncated && <span className="text-amber">Showing the first {listing.entries.length.toLocaleString()} entries; this folder has more. Use the terminal for the rest.</span>}
             <span>Updated {new Date(listing.loadedAt).toLocaleTimeString()}</span>
           </div>
         </>

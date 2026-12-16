@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Hosting.WindowsServices;
 using Microsoft.Extensions.Logging;
 
 namespace LibraryRmm.Agent;
@@ -15,7 +14,7 @@ public sealed class AgentWorker(AgentConfiguration configuration, AgentApi api, 
     {
         // Startup self-update happens BEFORE recovery, heartbeats or job claims, so it can never
         // interrupt a command. Console/test runs are never updated.
-        var isService = WindowsServiceHelpers.IsWindowsService();
+        var isService = AgentPlatform.IsService;
         if (isService)
         {
             using var statusDelivery = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -46,7 +45,7 @@ public sealed class AgentWorker(AgentConfiguration configuration, AgentApi api, 
                     var started = DateTimeOffset.UtcNow;
                     // The loop is sequential: only check BETWEEN commands, with no live terminal
                     // or desktop session. Update delivery/retries never requeue a command.
-                    if (isService && DateTimeOffset.UtcNow >= nextUpdateCheck && !terminals.HasActiveSessions && !SupportLauncher.HasActiveSession)
+                    if (isService && DateTimeOffset.UtcNow >= nextUpdateCheck && !terminals.HasActiveSessions && !SupportLauncher.HasActiveSession && !LinuxSupportLauncher.HasActiveSession)
                     {
                         await CheckForUpdateAsync(stoppingToken);
                         nextUpdateCheck = DateTimeOffset.UtcNow.Add(UpdateCheckInterval);
@@ -175,14 +174,17 @@ public sealed class AgentWorker(AgentConfiguration configuration, AgentApi api, 
                 case "terminal":
                 {
                     var result = await terminals.ExecuteAsync(job, journal.AppendAsync, timeout, ct);
-                    await CompleteProcessAsync(journal, result, "Terminal command completed; PowerShell session state is retained.");
+                    await CompleteProcessAsync(journal, result, AgentPlatform.IsLinux
+                        ? "Terminal command completed; shell session state is retained."
+                        : "Terminal command completed; PowerShell session state is retained.");
                     break;
                 }
                 case "powershell":
                 {
                     var script = RequiredString(job.Payload, "script", 1024 * 1024);
+                    // Linux endpoints run the same job kind with bash (or the script's own #! interpreter).
                     var result = await runner.RunScriptAsync(script, journal.DirectoryPath, journal.AppendAsync, timeout, ct);
-                    await CompleteProcessAsync(journal, result, "PowerShell command completed.");
+                    await CompleteProcessAsync(journal, result, AgentPlatform.IsLinux ? "Script completed." : "PowerShell command completed.");
                     break;
                 }
                 case "inventory":
@@ -220,7 +222,9 @@ public sealed class AgentWorker(AgentConfiguration configuration, AgentApi api, 
                     // Reaches the launcher only after the same durable start authorization as
                     // every command. This job reports launch; the separately scoped live session
                     // ends on staff refusal, expiry, disconnect or service cancellation.
-                    var launched = await SupportLauncher.LaunchAsync(configuration, api, job, ct);
+                    var launched = AgentPlatform.IsLinux
+                        ? await LinuxSupportLauncher.LaunchAsync(configuration, api, job, ct)
+                        : await SupportLauncher.LaunchAsync(configuration, api, job, ct);
                     await journal.AppendAsync("system", launched.Summary + " No job will be replayed.\n");
                     await journal.CompleteAsync(new JobCompletion("succeeded", 0, "Remote support helper launched; inspect the support window for session status."));
                     break;
@@ -233,8 +237,9 @@ public sealed class AgentWorker(AgentConfiguration configuration, AgentApi api, 
                         ? reasonValue.GetString() ?? "Library IT scheduled maintenance" : "Library IT scheduled maintenance";
                     if (reason.Length > 400) throw new InvalidDataException("Reboot reason exceeds 400 characters.");
                     var result = await runner.ScheduleRebootAsync(delay, reason, journal.AppendAsync, ct);
-                    var summary = $"Windows accepted a reboot scheduled in {delay} seconds. This confirms the request, not a subsequent boot. This job will never be repeated automatically.";
-                    await journal.AppendAsync("system", result.ExitCode == 0 && !result.Interrupted ? summary + "\n" : "Windows did not confirm the reboot request. Do not automatically retry.\n");
+                    var system = AgentPlatform.IsLinux ? "Linux" : "Windows";
+                    var summary = $"{system} accepted a reboot scheduled in {delay} seconds. This confirms the request, not a subsequent boot. This job will never be repeated automatically.";
+                    await journal.AppendAsync("system", result.ExitCode == 0 && !result.Interrupted ? summary + "\n" : $"{system} did not confirm the reboot request. Do not automatically retry.\n");
                     await CompleteProcessAsync(journal, result, summary);
                     break;
                 }

@@ -124,7 +124,7 @@ export function ActivityView({
               onChange={(e) => onChangeKindFilter(e.target.value)}
             >
               <option value="all">All types</option>
-              <option value="powershell">PowerShell</option>
+              <option value="powershell">Scripts (PowerShell / bash)</option>
               <option value="terminal">Terminal</option>
               <option value="files">Files</option>
               <option value="reboot">Reboot</option>
@@ -207,7 +207,7 @@ export function ActivityView({
           <EmptyState
             icon={Terminal}
             title="No jobs match this filter"
-            description="Run PowerShell, refresh inventory, or queue actions from Endpoints to view live and completed output here."
+            description="Run scripts, refresh inventory, or queue actions from Endpoints to view live and completed output here."
           />
         )}
 

@@ -59,8 +59,8 @@ try {
     inventoryMinutes: 15, allowInsecureLocalhost: true }));
   const built = spawnSync(dotnetPath, ['build', 'agent/LibraryRmm.Agent.csproj', '-c', 'Release', '--nologo'], { cwd: root, encoding: 'utf8' });
   assert.equal(built.status, 0, built.stdout + built.stderr);
-  const dll = join(root, 'agent/bin/Release/net10.0-windows/LibraryRmm.Agent.dll');
-  assert.ok(existsSync(dll), 'Build must produce the .NET 10 Windows agent.');
+  const dll = join(root, 'agent/bin/Release/net10.0/LibraryRmm.Agent.dll');
+  assert.ok(existsSync(dll), 'Build must produce the .NET 10 agent.');
   child = spawn(dotnetPath, [dll, '--data-dir', agentDir], { cwd: root, windowsHide: true });
   child.on('error', error => { logs += `Agent spawn failed: ${error.message}`; });
   child.stdout.on('data', data => { logs = (logs + data).slice(-12000); });

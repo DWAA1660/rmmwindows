@@ -115,7 +115,7 @@ export function mountTerminal({ db, audit, fail, str, insertJob, jobView, getJob
     router.post('/terminals/:id/commands', (req, res) => {
       const row = owned(req); exact(req.body, ['command', 'idempotencyKey', 'timeoutSeconds']);
       const script = str(req.body.command, 'command', { max: 262144 });
-      if (!script.trim()) fail(400, 'Enter a PowerShell command.');
+      if (!script.trim()) fail(400, 'Enter a command.');
       const key = str(req.body.idempotencyKey, 'idempotencyKey', { max: 128 });
       const timeout = req.body.timeoutSeconds === undefined ? 900 : req.body.timeoutSeconds;
       if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 3600) fail(400, 'timeoutSeconds must be an integer from 1 to 3600.');

@@ -1,10 +1,11 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, CircleStop, Download, Loader2, Play, RefreshCw, ShieldCheck, Terminal, TriangleAlert, X } from 'lucide-react';
 import { progressOutput } from './progress';
+import { platformOf } from './types';
 import './TerminalConsole.css';
 
 type Request = <T>(path: string, method?: string, body?: unknown) => Promise<T>;
-type Endpoint = { id: string; hostname: string; displayName?: string; online?: boolean };
+type Endpoint = { id: string; hostname: string; displayName?: string; online?: boolean; platform?: 'windows' | 'linux'; inventory?: { platform?: 'windows' | 'linux' } };
 type Chunk = { sequence: number; stream: string; text: string };
 type Job = { id: string; status: string; payload: { script?: string }; createdAt: string; exitCode?: number | null; summary?: string | null };
 type Session = { id: string; status: 'open' | 'closed'; workingDirectory: string | null; expiresAt: string; createdAt: string; reason?: string | null; jobs?: Job[]; inputJobId?: string | null };
@@ -15,19 +16,22 @@ const active = (status: string) => ['queued', 'dispatched', 'running'].includes(
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const endingReason = (reason?: string | null) => ({
   session_expired: 'The two-hour terminal session ended.', server_restarted: 'The server restarted and ended this terminal.',
-  server_shutdown: 'The server stopped and ended this terminal.', agent_restarted: 'The Windows agent restarted. Open a new terminal for a fresh process.',
-  agent_closed: 'The PowerShell process ended. Open a new terminal for a fresh process.',
+  server_shutdown: 'The server stopped and ended this terminal.', agent_restarted: 'The agent restarted. Open a new terminal for a fresh process.',
+  agent_closed: 'The shell process ended. Open a new terminal for a fresh process.',
   operator_session_revoked: 'The original operator login is no longer valid.', endpoint_revoked: 'This endpoint was revoked.',
   operator_closed: 'This terminal was ended by its operator.'
 }[reason || ''] || 'This terminal has ended. Its command output remains available below.');
 
-/** One modal owns one Windows runspace. A new endpoint always gets a new lifecycle. */
+/** One modal owns one PowerShell runspace (Windows) or bash session (Linux). A new endpoint always gets a new lifecycle. */
 export function TerminalConsole(props: Props) {
   return <EndpointTerminal key={props.endpoint.id} {...props} />;
 }
 
 function EndpointTerminal({ endpoint, request, onClose, onError }: Props) {
   const headingId = useId(), descriptionId = useId();
+  const linux = platformOf(endpoint) === 'linux';
+  const shell = linux ? 'Bash' : 'PowerShell';
+  const prompt = linux ? '$' : 'PS';
   const [session, setSession] = useState<Session | null>(null), [jobs, setJobs] = useState<Job[]>([]);
   const [output, setOutput] = useState<Record<string, Chunk[]>>({}), [more, setMore] = useState<Record<string, boolean>>({});
   const [creating, setCreating] = useState(true), [createError, setCreateError] = useState('');
@@ -263,12 +267,12 @@ function EndpointTerminal({ endpoint, request, onClose, onError }: Props) {
     <div className="terminal-dialog" role="dialog" aria-modal="true" aria-labelledby={headingId} aria-describedby={descriptionId} tabIndex={-1} ref={dialog}>
       <header className="terminal-heading">
         <div className="terminal-heading-icon"><Terminal size={22} /></div>
-        <div className="terminal-title"><h2 id={headingId}>PowerShell <span>/ {name}</span></h2><p>{endpoint.hostname} <span>·</span> Windows endpoint <span>·</span> Agent service context</p></div>
+        <div className="terminal-title"><h2 id={headingId}>{shell} <span>/ {name}</span></h2><p>{endpoint.hostname} <span>·</span> {linux ? 'Linux endpoint · root' : 'Windows endpoint · Agent service context'}</p></div>
         <button type="button" className="terminal-icon-button" aria-label={ended || !session ? 'Close terminal window' : 'End terminal session and close window'} title={ended || !session ? 'Close window' : 'End session and close'} disabled={ending} onClick={() => void endSession()}><X size={20} /></button>
       </header>
       <div className="terminal-toolbar">
         <span className={`terminal-state ${ended ? 'is-ended' : inFlight ? 'is-busy' : ''}`} role="status"><i />{creating ? 'Opening terminal' : ended ? 'Session ended' : endpoint.online === false ? 'Endpoint offline' : inFlight ? inFlight.status === 'running' ? 'Running command' : 'Waiting for endpoint' : session ? 'Ready' : 'Not connected'}</span>
-        <span className="terminal-session-clock">{session && !ended ? `${minutesLeft} min remaining` : 'Persistent Windows PowerShell'}</span>
+        <span className="terminal-session-clock">{session && !ended ? `${minutesLeft} min remaining` : linux ? 'Persistent bash' : 'Persistent Windows PowerShell'}</span>
         <label className="terminal-follow"><input type="checkbox" checked={autoFollow} onChange={event => setAutoFollow(event.target.checked)} />Follow output</label>
         <button type="button" className="terminal-light-button" onClick={() => void poll()} disabled={!session || ending} title="Refresh command status and output"><RefreshCw size={13} /><span>Refresh</span></button>
         <button type="button" className="terminal-end-button" onClick={() => void endSession()} disabled={ending}><CircleStop size={14} />{ending ? 'Ending…' : ended || !session ? 'Close window' : 'End session'}</button>
@@ -276,18 +280,18 @@ function EndpointTerminal({ endpoint, request, onClose, onError }: Props) {
       <div className={`terminal-info${infoOpen ? ' is-open' : ''}`} id={descriptionId}>
         <div className="terminal-info-summary">
           <ShieldCheck size={15} />
-          <span>Persistent PowerShell session · No secrets</span>
+          <span>Persistent {shell} session · No secrets</span>
           <button type="button" className="terminal-info-toggle" aria-expanded={infoOpen} onClick={() => setInfoOpen(open => !open)}>
             {infoOpen ? 'Hide' : 'Details'}
           </button>
         </div>
-        <p>Variables, functions and the current folder stay in the same PowerShell process. Agent 0.1.15+ supports line replies to Read-Host and native stdin prompts while a command runs. Full-screen tools and secure prompts are unsupported. Do not enter secrets. Ending the session stops its process at the next agent check, within about 10 seconds.</p>
+        <p>Variables, functions and the current folder stay in the same {shell} process. {linux ? 'Line replies answer read and other stdin prompts while a command runs (bash hides read -p prompt text without a terminal, so echo the question first); background jobs (&) are not kept and end the session.' : 'Agent 0.1.15+ supports line replies to Read-Host and native stdin prompts while a command runs.'} Full-screen tools and secure prompts are unsupported. Do not enter secrets. Ending the session stops its process at the next agent check, within about 10 seconds.</p>
       </div>
       {(createError || pollError || endError) && <div className="terminal-error" role="alert"><TriangleAlert size={16} /><div>{endError || createError || `Viewing is temporarily interrupted: ${pollError}`}<small>{createError ? 'Persistent terminals need agent 0.1.7 or later.' : 'Command execution is never retried automatically.'}</small></div>{createError && <button type="button" className="terminal-light-button" disabled={creating} onClick={() => void openSession()}>Retry opening</button>}</div>}
       {endpoint.online === false && !ended && <div className="terminal-notice">The endpoint is offline. Commands stay in the editor until you send them after it reconnects.</div>}
-      {ended && <div className="terminal-notice">{expired && session?.status !== 'closed' ? 'The two-hour terminal session ended.' : endingReason(session?.reason)} A new terminal starts a fresh PowerShell process.</div>}
-      <div className="terminal-timeline" ref={timeline} aria-label="PowerShell command history">
-        {!jobs.length && <div className="terminal-empty"><Terminal size={32} /><h3>{creating ? 'Opening PowerShell' : session ? 'Your endpoint terminal is ready' : 'Endpoint PowerShell'}</h3><p>{creating ? 'Preparing a session for this Windows endpoint…' : 'Run a command below. Its full response and exit status will appear here.'}</p><code>PS {session?.workingDirectory || '…'}&gt;</code></div>}
+      {ended && <div className="terminal-notice">{expired && session?.status !== 'closed' ? 'The two-hour terminal session ended.' : endingReason(session?.reason)} A new terminal starts a fresh {shell} process.</div>}
+      <div className="terminal-timeline" ref={timeline} aria-label={`${shell} command history`}>
+        {!jobs.length && <div className="terminal-empty"><Terminal size={32} /><h3>{creating ? `Opening ${shell}` : session ? 'Your endpoint terminal is ready' : `Endpoint ${shell}`}</h3><p>{creating ? `Preparing a session for this ${linux ? 'Linux' : 'Windows'} endpoint…` : 'Run a command below. Its full response and exit status will appear here.'}</p><code>{prompt} {session?.workingDirectory || '…'}{linux ? '' : '>'}</code></div>}
         {jobs.map((job, index) => <CommandResult key={job.id} job={job} index={index + 1} chunks={output[job.id] || []} hasMore={!!more[job.id]} expanded={expanded.has(job.id)} onToggle={() => setExpanded(previous => { const next = new Set(previous); if (next.has(job.id)) next.delete(job.id); else next.add(job.id); return next; })} />)}
       </div>
       <div className="terminal-composer">
@@ -297,8 +301,8 @@ function EndpointTerminal({ endpoint, request, onClose, onError }: Props) {
           <small role="status">{replyStatus || 'Send only when the output asks a question. Replies are sent once to this command and expire after 10 seconds if not collected.'}</small>
         </div>}
         {uncertain && <div className="terminal-uncertain" role="alert"><TriangleAlert size={16} /><div><strong>Command delivery needs checking</strong><p>{sendError} The request may already be queued or running. An explicit retry uses the same request ID; if it never reached the server, it queues this command once.</p></div><button type="button" className="terminal-light-button" disabled={submitting || ending} onClick={() => void send(uncertain)}>{submitting ? <Loader2 size={14} className="terminal-spin" /> : <RefreshCw size={14} />}Retry same request</button></div>}
-        <label htmlFor={`${headingId}-command`} className="terminal-prompt"><span>PS</span><code>{session?.workingDirectory || endpoint.hostname}&gt;</code></label>
-        <div className="terminal-input-row"><textarea id={`${headingId}-command`} ref={editor} rows={3} maxLength={262144} value={command} onChange={event => { setCommand(event.target.value); historyPosition.current = null; }} onKeyDown={editorKeys} readOnly={!!uncertain} disabled={!session || ended || submitting || ending} placeholder={inFlight ? 'Waiting for the current command to finish…' : 'Get-Location'} aria-label="PowerShell command" spellCheck={false} autoCapitalize="off" autoCorrect="off" /><button type="button" className="terminal-run-button" disabled={disabled || !command.trim()} onClick={() => void send()}>{submitting ? <Loader2 size={16} className="terminal-spin" /> : <Play size={15} />}{submitting ? 'Sending' : 'Run command'}</button></div>
+        <label htmlFor={`${headingId}-command`} className="terminal-prompt"><span>{prompt}</span><code>{session?.workingDirectory || endpoint.hostname}{linux ? '' : '>'}</code></label>
+        <div className="terminal-input-row"><textarea id={`${headingId}-command`} ref={editor} rows={3} maxLength={262144} value={command} onChange={event => { setCommand(event.target.value); historyPosition.current = null; }} onKeyDown={editorKeys} readOnly={!!uncertain} disabled={!session || ended || submitting || ending} placeholder={inFlight ? 'Waiting for the current command to finish…' : linux ? 'pwd' : 'Get-Location'} aria-label="PowerShell command" spellCheck={false} autoCapitalize="off" autoCorrect="off" /><button type="button" className="terminal-run-button" disabled={disabled || !command.trim()} onClick={() => void send()}>{submitting ? <Loader2 size={16} className="terminal-spin" /> : <Play size={15} />}{submitting ? 'Sending' : 'Run command'}</button></div>
         <div className="terminal-composer-footer">
           <span className="terminal-key-hints"><kbd>Enter</kbd> run <span>·</span> <kbd>Shift Enter</kbd> new line <span>·</span> <kbd>↑ ↓</kbd> history</span>
           {historyCount > 0 && (

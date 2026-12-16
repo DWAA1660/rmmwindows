@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDatabase, transaction } from './db.mjs';
-import { mountAgentDownloads } from './downloads.mjs';
+import { mountAgentDownloads, requestedRuntime } from './downloads.mjs';
 import { mountGroups } from './groups.mjs';
 import { mountSupport } from './support.mjs';
 import { mountTerminal } from './terminals.mjs';
@@ -110,7 +110,11 @@ function canonicalInventory(input, previousHostname) {
     if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2})$/.test(collected)) fail(400, 'inventory.inventoryCollectedAt must be an ISO timestamp with a timezone.');
     inventoryCollectedAt = date(collected, 'inventory.inventoryCollectedAt');
   }
+  // Agents before 0.2.0 are Windows-only and send no platform.
+  const platform = input.platform === undefined || input.platform === null ? 'windows' : input.platform;
+  if (!PLATFORMS.includes(platform)) fail(400, `inventory.platform must be one of ${PLATFORMS.join(', ')}.`);
   return {
+    platform,
     hostname: str(input.hostname, 'inventory.hostname', { max: 200, fallback: previousHostname }),
     osName: text(input.osName, 'inventory.osName', 300), osVersion: text(input.osVersion, 'inventory.osVersion', 200),
     architecture: text(input.architecture, 'inventory.architecture', 50), domain: text(input.domain, 'inventory.domain', 255),
@@ -127,7 +131,29 @@ function canonicalInventory(input, previousHostname) {
   };
 }
 
-export function agentUpdateScript(origin) {
+export const PLATFORMS = Object.freeze(['windows', 'linux']);
+/** An endpoint's operating system family from its last inventory (agents before 0.2.0 are Windows). */
+export function endpointPlatform(row) {
+  try { return JSON.parse(row?.inventory || 'null')?.platform === 'linux' ? 'linux' : 'windows'; } catch { return 'windows'; }
+}
+
+/** Fixed bash for Linux endpoints: download the public bootstrap over HTTPS and run it. It notices that it
+ *  runs inside the agent service and continues in a transient systemd unit, so restarting the service
+ *  cannot kill the installer. */
+export function linuxAgentUpdateScript(origin) {
+  const url = `${origin}/install.sh`;
+  if (!/^https:\/\/[A-Za-z0-9.-]+(?::\d+)?\/install\.sh$/.test(url)) throw new Error('Unsafe update origin.');
+  return [
+    'set -euo pipefail',
+    'installer="$(mktemp /tmp/library-rmm-install.XXXXXXXXXX)"',
+    'trap \'rm -f "$installer"\' EXIT',
+    `if command -v curl >/dev/null 2>&1; then curl -fsSL --proto '=https' --max-time 120 -o "$installer" '${url}'; else wget -q --https-only -T 120 -O "$installer" '${url}'; fi`,
+    'bash "$installer"',
+  ].join('\n');
+}
+
+export function agentUpdateScript(origin, platform = 'windows') {
+  if (platform === 'linux') return linuxAgentUpdateScript(origin);
   const quoted = `'${origin.replaceAll("'", "''")}/install.ps1'`;
   return [
     "$ProgressPreference = 'SilentlyContinue'",
@@ -190,7 +216,7 @@ export function createApp(options = {}) {
     limit: 120, intervalMs: 60_000, key: req => req.params.address
   }), express.json({ limit: '256kb' }), firewall.ingestRelay);
   app.use(express.json({ limit: '2mb', strict: true }));
-  const downloads = mountAgentDownloads(app, { env, directory: options.downloadDirectory, bootstrapPath: options.bootstrapPath });
+  const downloads = mountAgentDownloads(app, { env, directory: options.downloadDirectory, bootstrapPath: options.bootstrapPath, linuxBootstrapPath: options.linuxBootstrapPath });
   // Agent file-download chunks and console upload chunks are the only raw (non-JSON) bodies; their
   // routes parse them themselves, after authentication (and CSRF for the console).
   const rawFileChunk = req => req.method === 'PUT' && (/^\/agent\/jobs\/[^/]+\/file\/\d+$/.test(req.path) || /^\/uploads\/[^/]+\/chunks\/\d+$/.test(req.path)) && req.is('application/octet-stream');
@@ -231,7 +257,7 @@ export function createApp(options = {}) {
     if (!endpoint) return res.status(401).json({ error: 'Invalid or revoked agent credential.' });
     req.endpoint = endpoint; next();
   }
-  const endpointView = row => row && ({ id: row.id, hostname: row.hostname, displayName: row.display_name, deviceId: row.device_id, groupId:row.group_id, groupName:db.prepare('SELECT name FROM endpoint_groups WHERE id=?').get(row.group_id)?.name || 'New endpoints', tags: parse(row.tags, []), inventory: parse(row.inventory), updateStatus: updateHealth.get(row.id), bootId: row.boot_id, lastSeen: row.last_seen, createdAt: row.created_at, revoked: Boolean(row.revoked), online: !row.revoked && Date.now() - Date.parse(row.last_seen) < 120000 });
+  const endpointView = row => row && ({ id: row.id, platform: endpointPlatform(row), hostname: row.hostname, displayName: row.display_name, deviceId: row.device_id, groupId:row.group_id, groupName:db.prepare('SELECT name FROM endpoint_groups WHERE id=?').get(row.group_id)?.name || 'New endpoints', tags: parse(row.tags, []), inventory: parse(row.inventory), updateStatus: updateHealth.get(row.id), bootId: row.boot_id, lastSeen: row.last_seen, createdAt: row.created_at, revoked: Boolean(row.revoked), online: !row.revoked && Date.now() - Date.parse(row.last_seen) < 120000 });
   const jobView = row => row && ({ id: row.id, endpointId: row.endpoint_id, endpointName: row.endpoint_name, kind: row.kind, payload: parse(row.payload), timeoutSeconds: row.timeout_seconds, status: row.status, createdAt: row.created_at, dispatchedAt: row.dispatched_at, startedAt: row.started_at, completedAt: row.completed_at, exitCode: row.exit_code, summary: row.summary, createdBy: row.created_by });
   const getJob = id => db.prepare('SELECT j.*, e.display_name endpoint_name FROM jobs j JOIN endpoints e ON e.id=j.endpoint_id WHERE j.id=?').get(id);
   const scriptView = row => row && ({ id: row.id, name: row.name, description: row.description, body: row.body, updatedAt: row.updated_at });
@@ -249,7 +275,7 @@ export function createApp(options = {}) {
     if (kind === 'inventory') return {};
     if (kind === 'storage') {
       const path = str(payload.path, 'path', { max: 1024 });
-      if (!/^[a-zA-Z]:\\/.test(path) || path.includes('\0')) fail(400, 'Storage path must be an absolute local Windows path such as C:\\Users.');
+      if (!(/^[a-zA-Z]:\\/.test(path) || path.startsWith('/')) || /[\u0000-\u001f]/.test(path)) fail(400, 'Storage path must be an absolute local path such as C:\\Users (Windows) or /home (Linux).');
       return { path };
     }
     if (kind === 'files') return validateFilesPayload(payload, { fail, str, resolveUpload: operatorSession ? id => files.resolveUpload(id, operatorSession) : null });
@@ -329,7 +355,9 @@ export function createApp(options = {}) {
   // Authenticated manifest for agent 0.1.9+: the published package plus whether this computer's
   // group allows automatic updates. Older agents keep using the anonymous /api/agent-download.
   agentRouter.get('/update-manifest', (req, res) => {
-    const manifest = downloads.manifest();
+    const runtime = requestedRuntime(req.query);
+    if (!runtime) fail(400, 'Unknown agent runtime.');
+    const manifest = downloads.manifest(runtime);
     if (!manifest) fail(503, 'Agent download is not included in this server build.');
     const group = db.prepare('SELECT auto_update FROM endpoint_groups WHERE id=?').get(req.endpoint.group_id);
     res.set('Cache-Control', 'no-store').json({ ...manifest, autoUpdate: group ? group.auto_update !== 0 : true });
@@ -550,7 +578,9 @@ export function createApp(options = {}) {
   // It runs the public bootstrap, which detects that it was started by the agent and continues
   // in a one-time SYSTEM scheduled task, so stopping the service cannot kill the installer.
   // Like every job it executes at most once; a second request while one is pending is refused.
-  const agentUpdatePayload = () => ({ script: agentUpdateScript(new URL(env.PUBLIC_ORIGIN || 'https://rmm.parkcountylibrary.org').origin) });
+  // Per platform: PowerShell for Windows endpoints, bash for Linux endpoints.
+  const agentUpdatePayload = (endpointId) => ({ script: agentUpdateScript(new URL(env.PUBLIC_ORIGIN || 'https://rmm.parkcountylibrary.org').origin,
+    endpointId ? endpointPlatform(db.prepare('SELECT inventory FROM endpoints WHERE id=?').get(endpointId)) : 'windows') });
   const agentUpdatePending = (endpointId, payload) =>
     Boolean(db.prepare("SELECT id FROM jobs WHERE endpoint_id=? AND kind='powershell' AND payload=? AND status IN ('queued','dispatched','running') LIMIT 1").get(endpointId, JSON.stringify(payload)));
   admin.post('/endpoints/:id/update-agent', (req, res) => {
@@ -558,7 +588,7 @@ export function createApp(options = {}) {
     if (!endpoint) fail(404, 'Endpoint not found.');
     if (endpoint.revoked) fail(409, 'This endpoint is revoked.');
     const idempotencyKey = str(req.body.idempotencyKey, 'idempotencyKey', { max: 128 });
-    const payload = agentUpdatePayload();
+    const payload = agentUpdatePayload(endpoint.id);
     const scopedKey = `${req.operator.user_id}:update-agent:${endpoint.id}:${idempotencyKey}`;
     const result = transaction(db, () => {
       const previous = db.prepare('SELECT * FROM job_requests WHERE idempotency_key=?').get(scopedKey);
@@ -602,8 +632,8 @@ export function createApp(options = {}) {
         const endpoint = db.prepare('SELECT * FROM endpoints WHERE id=?').get(id);
         if (!endpoint) results.push({ endpointId: id, endpointName: null, status: 'skipped', reason: 'Endpoint not found.' });
         else if (endpoint.revoked) results.push({ endpointId: id, endpointName: endpoint.display_name, status: 'skipped', reason: 'This endpoint is revoked.' });
-        else if (agentUpdatePending(id, payload)) results.push({ endpointId: id, endpointName: endpoint.display_name, status: 'skipped', reason: 'An agent update is already queued or running.' });
-        else results.push({ endpointId: id, endpointName: endpoint.display_name, status: 'queued', job: insertJob(id, 'powershell', payload, 900, req.operator.username) });
+        else if (agentUpdatePending(id, agentUpdatePayload(id))) results.push({ endpointId: id, endpointName: endpoint.display_name, status: 'skipped', reason: 'An agent update is already queued or running.' });
+        else results.push({ endpointId: id, endpointName: endpoint.display_name, status: 'queued', job: insertJob(id, 'powershell', agentUpdatePayload(id), 900, req.operator.username) });
       }
       const queued = results.filter(row => row.status === 'queued');
       let runId = null;

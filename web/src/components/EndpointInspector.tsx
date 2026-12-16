@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import type { Endpoint, Job, RequestFn, User } from '../types';
+import { platformOf, shellName } from '../types';
 import {
   canStartRemoteSupport,
   endpointDisplayName,
@@ -85,7 +86,7 @@ export function EndpointInspector({
   }, [endpoint.id, endpoint.displayName, endpoint.hostname]);
 
   useEffect(() => {
-    request<{ version: string }>('/agent-download')
+    request<{ version: string }>(`/agent-download?runtime=${platformOf(endpoint) === 'linux' ? 'linux-x64' : 'win-x64'}`)
       .then((res) => setPublishedVersion(res.version))
       .catch(() => {});
   }, [request, endpoint.id]);
@@ -127,7 +128,7 @@ export function EndpointInspector({
   };
 
   const triggerAgentUpdate = async () => {
-    const published = await request<{ version: string }>('/agent-download').catch(() => null);
+    const published = await request<{ version: string }>(`/agent-download?runtime=${platformOf(endpoint) === 'linux' ? 'linux-x64' : 'win-x64'}`).catch(() => null);
     const current = endpoint.inventory?.agentVersion || 'unknown';
     const target = published ? `v${published.version}` : 'the latest published version';
     const isSame = published?.version && current === published.version;
@@ -139,7 +140,7 @@ export function EndpointInspector({
         ? `${endpointDisplayName(endpoint)} already reports agent v${current}. Queue a clean reinstall of ${target}?`
         : `Update agent from v${current} to ${target}. Each update job runs at most once.`,
       details: [
-        'The Windows agent restarts ~20 seconds after running and reconnects within a minute.',
+        'The agent restarts ~20 seconds after running and reconnects within a minute.',
         'Any open terminal or remote support session on this endpoint will close.',
         ...(!endpoint.online
           ? ['This endpoint is currently offline; the update runs when it reconnects.']
@@ -307,7 +308,7 @@ export function EndpointInspector({
                 disabled={endpoint.revoked}
                 onClick={() => onRunPowerShell(endpoint)}
               >
-                <Terminal size={14} /> Run PowerShell
+                <Terminal size={14} /> Run {shellName(platformOf(endpoint))}
               </button>
             )}
             {canAct && onAskAi && (

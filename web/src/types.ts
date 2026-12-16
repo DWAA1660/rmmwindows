@@ -16,6 +16,8 @@ export type Software = {
 };
 
 export type Inventory = {
+  /** Operating system family (agents before 0.2.0 omit it: Windows). */
+  platform?: 'windows' | 'linux';
   hostname?: string;
   osName?: string;
   osVersion?: string;
@@ -38,6 +40,8 @@ export type Inventory = {
 };
 
 export type Endpoint = {
+  /** Operating system family reported by the server (Windows unless the agent reported Linux). */
+  platform?: 'windows' | 'linux';
   updateStatus?: AgentUpdateStatus | null;
   groupId?: string;
   groupName?: string;
@@ -135,3 +139,9 @@ export type StorageResult = {
 };
 
 export type RequestFn = <T>(path: string, method?: string, body?: unknown) => Promise<T>;
+
+/** Windows unless the endpoint (or its inventory) says Linux. */
+export const platformOf = (endpoint?: { platform?: string; inventory?: { platform?: string } } | null): 'windows' | 'linux' =>
+  endpoint?.platform === 'linux' || endpoint?.inventory?.platform === 'linux' ? 'linux' : 'windows';
+/** The script language a platform's jobs and terminal use. */
+export const shellName = (platform: 'windows' | 'linux') => platform === 'linux' ? 'Bash' : 'PowerShell';

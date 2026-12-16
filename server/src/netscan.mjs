@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { transaction } from './db.mjs';
 // Tables live in db.mjs (schema v12).
 
-// Network reachability scanner. A scan runs as an ordinary at-most-once `powershell` job per
+// Network reachability scanner. A scan runs as an ordinary at-most-once `powershell` job (bash/Python on Linux) per
 // source computer whose script is written entirely by the server from validated numbers, so every
 // existing agent can run it without an update. The script only makes TCP connection attempts,
 // ICMP echo requests, reads the local ARP cache and does reverse DNS; it changes nothing.
@@ -294,6 +294,164 @@ try {
 `;
 }
 
+/** The fixed Linux scanner (Python 3, run from bash). Same records and read-only behavior as the PowerShell one. */
+export function linuxScanScript(config) {
+  const { concurrency, timeoutMs } = SPEEDS[config.speed];
+  const settings = { v: 1, ranges: config.ranges.map(([s, e]) => ({ s, e })), ports: config.ports, timeoutMs, concurrency,
+    ping: config.ping, resolveNames: config.resolveNames, onlyResponsive: config.onlyResponsive };
+  const encoded = Buffer.from(JSON.stringify(settings), 'utf8').toString('base64');
+  return `#!/bin/bash
+# Library RMM network scan for Linux (written by the server). Read-only: it makes TCP connection attempts,
+# ICMP echo requests (ping) and reverse DNS lookups from this computer and reads its ARP cache.
+if ! command -v python3 >/dev/null 2>&1; then
+  echo '${MARKER}{"t":"error","message":"Network scans from Linux computers need python3, which is not installed."}'
+  exit 1
+fi
+exec python3 - <<'LIBRARY_RMM_SCAN'
+import asyncio, base64, json, os, re, socket, subprocess, sys, time
+cfg = json.loads(base64.b64decode('${encoded}').decode('utf-8'))
+timeout = cfg['timeoutMs'] / 1000.0
+width = int(cfg['concurrency'])
+ports = [int(p) for p in cfg['ports']]
+clock = time.monotonic()
+last = [-10.0]
+try:
+    import resource
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft < width * 2 + 64: resource.setrlimit(resource.RLIMIT_NOFILE, (min(hard, width * 2 + 256), hard))
+except Exception:
+    width = min(width, 256)
+def ms(): return int((time.monotonic() - clock) * 1000)
+def send(record):
+    sys.stdout.write('${MARKER}' + json.dumps(record, separators=(',', ':')) + '\\n'); sys.stdout.flush()
+def progress(phase, done, total, force=False):
+    now = time.monotonic()
+    if force or now - last[0] >= 1:
+        last[0] = now
+        send({'t': 'progress', 'phase': phase, 'done': done, 'total': total, 'elapsedMs': ms()})
+def ip_text(n): return '%d.%d.%d.%d' % ((n >> 24) & 255, (n >> 16) & 255, (n >> 8) & 255, n & 255)
+hosts = {}
+def state(ip):
+    s = hosts.get(ip)
+    if s is None:
+        s = {'ip': ip, 'rtt': None, 'ttl': None, 'open': [], 'closed': [], 'filtered': 0, 'sent': False}
+        hosts[ip] = s
+    return s
+def alive(s): return s is not None and (s['rtt'] is not None or s['open'] or s['closed'])
+def send_host(s):
+    if s['sent'] or not alive(s): return
+    s['sent'] = True
+    send({'t': 'host', 'ip': s['ip'], 'rtt': s['rtt'], 'ttl': s['ttl'], 'open': s['open'], 'closed': s['closed'] if len(s['closed']) <= 64 else [],
+          'closedCount': len(s['closed']), 'filtered': s['filtered']})
+def run_json(arguments):
+    try: return json.loads(subprocess.run(arguments, capture_output=True, text=True, timeout=10).stdout or '[]')
+    except Exception: return []
+def interfaces():
+    gateways = {}
+    for route in run_json(['ip', '-j', '-4', 'route', 'show', 'default']):
+        if route.get('gateway') and route.get('dev'): gateways.setdefault(route['dev'], []).append(route['gateway'])
+    found = []
+    for nic in run_json(['ip', '-j', 'addr', 'show', 'up']):
+        if 'LOOPBACK' in nic.get('flags', []): continue
+        for item in nic.get('addr_info', []):
+            if item.get('family') != 'inet': continue
+            found.append({'name': nic.get('ifname', ''), 'ip': item.get('local', ''), 'prefix': item.get('prefixlen'),
+                          'gateways': gateways.get(nic.get('ifname'), [])[:8], 'mac': (nic.get('address') or '').replace(':', '').upper()})
+    return found[:64]
+addresses = [ip_text(n) for r in cfg['ranges'] for n in range(int(r['s']), int(r['e']) + 1)]
+in_scan = set(addresses)
+neighbors = {}
+def read_neighbors():
+    try:
+        with open('/proc/net/arp') as table:
+            next(table)
+            for line in table:
+                parts = line.split()
+                if len(parts) < 4 or parts[0] not in in_scan: continue
+                flags = int(parts[2], 16)
+                mac = parts[3].upper().replace(':', '-')
+                if not flags & 2 or mac in ('00-00-00-00-00-00', 'FF-FF-FF-FF-FF-FF') or mac.startswith('01-00-5E') or mac.startswith('33-33'): continue
+                neighbors[parts[0]] = mac
+    except Exception:
+        pass
+ping_pattern = re.compile(rb'ttl=(\\d+).*?time=([\\d.]+)')
+async def ping(ip, gate):
+    async with gate:
+        try:
+            process = await asyncio.create_subprocess_exec('ping', '-n', '-c', '1', '-W', str(max(1, int(round(timeout + 0.49)))), ip,
+                                                           stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            output, _ = await asyncio.wait_for(process.communicate(), timeout + 3)
+        except Exception:
+            return
+        if process.returncode == 0:
+            s = state(ip)
+            match = ping_pattern.search(output)
+            s['rtt'] = int(float(match.group(2))) if match else 0
+            s['ttl'] = int(match.group(1)) if match else None
+async def probe(ip, port):
+    try:
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(ip, port), timeout)
+        writer.close()
+        return 'open'
+    except ConnectionRefusedError:
+        return 'closed'
+    except Exception:
+        return 'filtered'
+async def resolve(ip):
+    loop = asyncio.get_running_loop()
+    try:
+        name = (await asyncio.wait_for(loop.run_in_executor(None, socket.gethostbyaddr, ip), 3))[0]
+        return {'ip': ip, 'name': name} if name and name != ip else None
+    except Exception:
+        return None
+async def main():
+    send({'t': 'start', 'v': 1, 'computer': socket.gethostname(), 'addresses': len(addresses), 'ports': len(ports), 'interfaces': interfaces()})
+    if cfg['ping']:
+        gate = asyncio.Semaphore(min(width, 128))
+        for i in range(0, len(addresses), width):
+            await asyncio.gather(*(ping(ip, gate) for ip in addresses[i:i + width]))
+            progress('ping', min(i + width, len(addresses)), len(addresses))
+        progress('ping', len(addresses), len(addresses), True)
+    targets = addresses
+    if cfg['onlyResponsive']:
+        read_neighbors()
+        targets = [ip for ip in addresses if alive(hosts.get(ip)) or ip in neighbors]
+    total = len(targets) * len(ports)
+    pairs = ((ip, port) for ip in targets for port in ports)
+    done = 0
+    while done < total:
+        batch = [next(pairs) for _ in range(min(width, total - done))]
+        outcomes = await asyncio.gather(*(probe(ip, port) for ip, port in batch))
+        for (ip, port), outcome in zip(batch, outcomes):
+            s = hosts.get(ip)
+            if outcome != 'filtered' or s is not None:
+                s = state(ip)
+                if outcome == 'open': s['open'].append(port)
+                elif outcome == 'closed': s['closed'].append(port)
+                else: s['filtered'] += 1
+            if port == ports[-1] and s is not None: send_host(s)
+        done += len(batch)
+        progress('tcp', done, total)
+    if total: progress('tcp', total, total, True)
+    for s in list(hosts.values()): send_host(s)
+    read_neighbors()
+    if neighbors: send({'t': 'arp', 'items': [{'ip': ip, 'mac': mac} for ip, mac in neighbors.items()]})
+    up = list(dict.fromkeys([s['ip'] for s in hosts.values() if alive(s)] + list(neighbors)))
+    if cfg['resolveNames'] and up:
+        for i in range(0, len(up), 64):
+            names = [item for item in await asyncio.gather(*(resolve(ip) for ip in up[i:i + 64])) if item]
+            if names: send({'t': 'names', 'items': names})
+            progress('names', min(i + 64, len(up)), len(up))
+    send({'t': 'end', 'elapsedMs': ms(), 'up': len(up), 'open': sum(len(s['open']) for s in hosts.values())})
+try:
+    asyncio.run(main())
+except Exception as error:
+    send({'t': 'error', 'message': str(error)[:900]})
+    sys.exit(1)
+LIBRARY_RMM_SCAN
+`;
+}
+
 /** Incrementally folds scanner output records into a result. Unknown/garbled lines are ignored. */
 export function emptyResult() {
   return { started: null, interfaces: [], hosts: new Map(), progress: null, end: null, error: null };
@@ -361,6 +519,7 @@ export function evaluate(config, result, finished) {
 }
 
 export function mountNetscan(router, { db, audit, fail, str, insertJob, getJob, jobView, hashToken }) {
+  const platformOf = id => { try { return JSON.parse(db.prepare('SELECT inventory FROM endpoints WHERE id=?').get(id)?.inventory || 'null')?.platform === 'linux' ? 'linux' : 'windows'; } catch { return 'windows'; } };
 
   const nowIso = () => new Date().toISOString();
   const parse = (text, fallback) => { try { return JSON.parse(text); } catch { return fallback; } };
@@ -478,7 +637,8 @@ export function mountNetscan(router, { db, audit, fail, str, insertJob, getJob, 
     const name = str(req.body.name, 'name', { min: 0, max: 150, fallback: '' }).trim() || fallbackName.slice(0, 150);
     const scopedKey = `${req.operator.user_id}:netscan:${idempotencyKey}`;
     const requestHash = hashToken(JSON.stringify({ ids: [...ids].sort(), config, name, testId }));
-    const payload = { script: scanScript(config) };
+    // Each source computer gets the scanner for its own platform (PowerShell on Windows, Python on Linux).
+    const payloadFor = id => ({ script: platformOf(id) === 'linux' ? linuxScanScript(config) : scanScript(config) });
     const timeout = jobTimeoutSeconds(config);
     const result = transaction(db, () => {
       const previous = db.prepare('SELECT * FROM job_requests WHERE idempotency_key=?').get(scopedKey);
@@ -490,7 +650,7 @@ export function mountNetscan(router, { db, audit, fail, str, insertJob, getJob, 
       const scanId = randomUUID(); const runId = randomUUID(); const now = nowIso();
       db.prepare('INSERT INTO job_runs VALUES (?,?,?,?)').run(runId, name, JSON.stringify(ids), now);
       db.prepare('INSERT INTO netscans VALUES (?,?,?,?,?,?,?,?)').run(scanId, name, testId, JSON.stringify(config), JSON.stringify(ids), runId, req.operator.username, now);
-      const jobs = ids.map(id => insertJob(id, 'powershell', payload, timeout, req.operator.username));
+      const jobs = ids.map(id => insertJob(id, 'powershell', payloadFor(id), timeout, req.operator.username));
       for (const job of jobs) {
         db.prepare('UPDATE jobs SET run_id=? WHERE id=?').run(runId, job.id);
         db.prepare('INSERT INTO netscan_jobs VALUES (?,?,?)').run(job.id, scanId, job.endpointId);

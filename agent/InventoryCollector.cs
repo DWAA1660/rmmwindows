@@ -16,6 +16,12 @@ public sealed class InventoryCollector(AgentConfiguration configuration, PowerSh
         try
         {
             if (!force && cached.HasValue && DateTimeOffset.UtcNow - collectedAt < TimeSpan.FromMinutes(configuration.InventoryMinutes)) return cached.Value;
+            if (OperatingSystem.IsLinux())
+            {
+                cached = await LinuxInventory.CollectAsync(ct);
+                collectedAt = DateTimeOffset.UtcNow;
+                return cached.Value;
+            }
             var directory = Path.Combine(configuration.DataDirectory, "inventory-work");
             var output = new StringBuilder();
             var errors = new StringBuilder();
@@ -57,6 +63,7 @@ public sealed class InventoryCollector(AgentConfiguration configuration, PowerSh
                 }
             }
             enriched["directory"] = JsonSerializer.SerializeToNode(directoryDetails, AgentConfiguration.Json);
+            enriched["platform"] = "windows";
             cached = JsonSerializer.SerializeToElement(enriched, AgentConfiguration.Json);
             collectedAt = DateTimeOffset.UtcNow;
             return cached.Value;

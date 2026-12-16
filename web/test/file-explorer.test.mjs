@@ -47,3 +47,16 @@ test('upload and extract helpers', () => {
   assert.equal(agentErrorText('Access denied'), 'Access denied');
   assert.equal(MAX_UPLOAD_BYTES, 1024 ** 3);
 });
+
+test('Linux path helpers navigate up, join and build breadcrumbs', () => {
+  assert.equal(joinPath('/', 'home'), '/home');
+  assert.equal(joinPath('/home', 'david'), '/home/david');
+  assert.equal(parentPath('/home/david'), '/home');
+  assert.equal(parentPath('/home'), '/');
+  assert.equal(parentPath('/'), '');
+  assert.deepEqual(crumbs('', 'linux'), [{ label: 'This computer', path: '' }]);
+  assert.deepEqual(crumbs('/'), [{ label: 'This computer', path: '' }, { label: '/', path: '/' }]);
+  assert.deepEqual(crumbs('/var/log').map(crumb => crumb.path), ['', '/', '/var', '/var/log']);
+  assert.equal(extractDestination('/srv/share/Logs.zip'), '/srv/share/Logs');
+  assert.equal(extractDestination('/backup.zip'), '/backup');
+});

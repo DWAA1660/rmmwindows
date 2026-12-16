@@ -65,6 +65,8 @@ export function formatRelativeTime(value?: string | null, nowMs = Date.now()): s
 
 export function titleCaseAction(value: string): string {
   if (!value) return '';
+  // "powershell" jobs run PowerShell on Windows and bash on Linux.
+  if (value === 'powershell') return 'Script';
   return value.replaceAll('_', ' ').replace(/^./, (c) => c.toUpperCase());
 }
 
@@ -78,7 +80,7 @@ export function usedDiskPercent(disk: Pick<UiDisk, 'totalBytes' | 'freeBytes'>):
 }
 
 export function getPrimaryDisk<T extends UiDisk>(ep: { inventory?: { disks?: T[] } }): T | undefined {
-  return ep.inventory?.disks?.find((d) => d.name.startsWith('C')) || ep.inventory?.disks?.[0];
+  return ep.inventory?.disks?.find((d) => d.name === '/' || d.name.startsWith('C')) || ep.inventory?.disks?.[0];
 }
 
 export function isActiveJob(job: Pick<UiJob, 'status'>): boolean {

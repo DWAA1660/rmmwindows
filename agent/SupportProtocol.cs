@@ -24,12 +24,13 @@ public sealed record SupportGrant(string SessionId, string OperatorName, DateTim
 /// after the notice in their session approves (unless the administrator turned off both notice and indicator).</param>
 /// <param name="UserName">DOMAIN\user of that signed-in user, reported as the consenting user.</param>
 public sealed record SupportBootstrap(string ServerOrigin, SupportGrant Grant, int UserSessionId, int ServiceProcessId,
-    bool SystemHelper = false, bool UserPresent = false, string? UserName = null)
+    bool SystemHelper = false, bool UserPresent = false, string? UserName = null, bool AllowInsecureLoopback = false)
 {
     public static JsonSerializerOptions Json { get; } = new(JsonSerializerDefaults.Web);
     public Uri Validate(DateTimeOffset now)
     {
-        if (!Uri.TryCreate(ServerOrigin, UriKind.Absolute, out var origin) || origin.Scheme != "https" ||
+        // Plain http is accepted only for a loopback test server the agent itself was configured to allow.
+        if (!Uri.TryCreate(ServerOrigin, UriKind.Absolute, out var origin) || !(origin.Scheme == "https" || (AllowInsecureLoopback && origin.Scheme == "http" && origin.IsLoopback)) ||
             origin.UserInfo.Length != 0 || origin.AbsolutePath != "/" || origin.Query.Length != 0 || origin.Fragment.Length != 0)
             throw new InvalidDataException("Support requires the enrolled HTTPS origin.");
         if (!Guid.TryParseExact(Grant.SessionId, "D", out _) || Grant.Credential.Length != 43 ||
@@ -38,7 +39,7 @@ public sealed record SupportBootstrap(string ServerOrigin, SupportGrant Grant, i
             Grant.ApprovalSeconds is < 1 or > 300 || UserSessionId <= 0 || ServiceProcessId <= 0 ||
             (UserName is not null && (UserName.Length is 0 or > 200 || UserName.Any(char.IsControl))) || (UserPresent && UserName is null))
             throw new InvalidDataException("Invalid or expired support bootstrap.");
-        return new UriBuilder(origin) { Scheme = "wss", Path = $"/api/support/{Grant.SessionId}/stream" }.Uri;
+        return new UriBuilder(origin) { Scheme = origin.Scheme == "http" ? "ws" : "wss", Path = $"/api/support/{Grant.SessionId}/stream" }.Uri;
     }
     /// <summary>The administrator turned off both the approval notice and the sharing indicator for this session.</summary>
     public bool NoNotice => !Grant.ApprovalRequired && !Grant.ShowSessionDetails;

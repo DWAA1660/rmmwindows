@@ -10,7 +10,16 @@ namespace LibraryRmm.Agent;
 
 /// <summary>One hidden, stateful PowerShell process. Commands are supplied only AFTER durable
 /// server start authorization. Never recreate this object for the same terminal after failure.</summary>
-internal sealed class TerminalShell : IDisposable
+internal interface ITerminalShell : IDisposable
+{
+    bool AcceptingInput { get; }
+    bool Ended { get; }
+    Task<(ProcessResult Result, string? WorkingDirectory)> ExecuteAsync(string script, Func<string, string, Task> output, int seconds, CancellationToken ct);
+    Task WriteInputAsync(string text, CancellationToken ct);
+    void End();
+}
+
+internal sealed class TerminalShell : ITerminalShell
 {
     private readonly Process process;
     private readonly NamedPipeServerStream pipe;
@@ -160,7 +169,7 @@ internal sealed class TerminalShell : IDisposable
         }
         throw new IOException("A command left background processes running; terminal ended to keep output boundaries reliable: " + string.Join(", ", extra.Select(DescribeProcess)));
     }
-    private static async Task DrainAsync(Stream stream, string name, Func<string, string, Task> output, CancellationToken ct)
+    internal static async Task DrainAsync(Stream stream, string name, Func<string, string, Task> output, CancellationToken ct)
     {
         var buffer = new byte[8192]; var decoder = new AdaptiveOutputDecoder(); int count;
         while ((count = await stream.ReadAsync(buffer.AsMemory(), ct)) > 0)

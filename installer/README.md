@@ -1,5 +1,7 @@
 # Windows agent installer
 
+> **Linux computers:** see [`linux/README.md`](linux/README.md) — one download-then-`sudo bash` command from `/install.sh`, self-contained agent (no .NET needed), automatic dependency installation and systemd service.
+
 ## Install directly from the RMM website
 
 Open **Add endpoints** in the console and copy the install command. On the endpoint, open **Windows PowerShell as administrator** and run:
@@ -102,4 +104,4 @@ dotnet run --project agent/LibraryRmm.Agent.csproj --configuration Release -- --
 .\installer\Test-InstallerPaths.ps1
 ```
 
-For a checkout-local SDK, pass `-DotnetPath '.\artifacts\dotnet-sdk\dotnet.exe'` to the build script. The self-contained agent bundles .NET 10, so endpoints do not need a separate runtime installation. Self-tests exercise long output, Unicode, stderr, timeouts, recovery delivery, authorization gating and path restrictions. The installer validation check extracts the actual validation functions and tests rejection of system/profile roots and unrelated existing folders without changing ACLs. These checks do not install the service, enroll an endpoint, or run shutdown. Releases are created under `artifacts/` with SHA256 checksums. Authenticode signing and a signed MSI/EXE installer are pending. Action1 deployment integration is deferred.
+For a checkout-local SDK, pass `-DotnetPath '.\artifacts\dotnet-sdk\dotnet.exe'` to the build script. The self-contained agent bundles .NET 10, so endpoints do not need a separate runtime installation. Self-tests exercise long output, Unicode, stderr, timeouts, recovery delivery, authorization gating and path restrictions. The installer validation check extracts the actual validation functions and tests rejection of system/profile roots and unrelated existing folders without changing ACLs. These checks do not install the service, enroll an endpoint, or run shutdown. Releases are created under `artifacts/` with SHA256 checksums. Authenticode signing and a signed MSI/EXE installer are pending. Action1 deployment: see the Action1 paragraph above (Windows) and `linux/README.md` (Linux).
